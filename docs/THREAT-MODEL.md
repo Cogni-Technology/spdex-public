@@ -65,6 +65,12 @@ figures. The footer names the service in use, and the disclaimer names both
 before anything is read. The answer to "how do I not trust either" is to build
 the app with your own node.
 
+On a phone, the link into a wallet app carries the form and, for ten minutes,
+that this version of the disclaimer was accepted (`lib/handoff.ts`). Someone
+could craft such a link to fill in the form or skip the disclaimer. It can't
+send anything: the Guard and the wallet still stand between the form and money.
+The wallet maker's link domain sees the plan, and no account.
+
 ### The wallet, and which one answers
 
 Any extension can announce itself as a wallet (EIP-6963), under any name. With

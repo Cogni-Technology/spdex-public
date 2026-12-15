@@ -340,7 +340,8 @@ apps/web            Vite SPA, one page
   lib/form.ts         amounts typed in dollars or ETH, the summary, the ETH kept back for closing
   lib/submit.ts       the one place the wallet is asked to send
   lib/wallets.ts      which wallet the page talks to (EIP-6963); walletLinks.ts: a phone's links into
-                      wallet apps; watchAsset.ts: Show SPX in my wallet
+                      wallet apps; handoff.ts: the form and the accepted disclaimer (ten minutes,
+                      same version) carried in that link; watchAsset.ts: Show SPX in my wallet
   lib/disclaimer.ts   its text and version; nothing is read before it is accepted
   lib/links.ts        build settings, never guessed
   no-requests.test.ts rule 4's check

@@ -1,7 +1,6 @@
 /* The auto-buy page's own pieces, on packages/ui's theme. */
 
-.spdex-app a.spdex-button { text-decoration: none; font-weight: 800; }
-.spdex-app a.spdex-button:not(.spdex-get *) { display: inline-block; }
+.spdex-app a.spdex-button { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font-weight: 800; }
 @media (max-width: 47.99em) { .spdex-shell__centre { margin-top: 1.5rem; } }
 .spdex-formactions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; margin: 16px 0; }
 .spdex-status { border: var(--line) dashed var(--ink); background: var(--surface); padding: 12px 14px; font-weight: 600; }
@@ -76,10 +75,11 @@
 .spdex-get { border: var(--line) solid var(--ink); background: var(--paper); padding: 14px; width: 100%; }
 .spdex-get > :first-child { margin-top: 0; }
 .spdex-get > :last-child { margin-bottom: 0; }
-.spdex-get__links { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 12px; }
+.spdex-get__links { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 16px; }
+.spdex-get__links > li > .spdex-button { width: 100%; }
 .spdex-qr { margin: 4px 0 0; display: grid; justify-items: center; gap: 6px; text-align: center; }
 .spdex-get .spdex-formactions { align-items: stretch; }
-.spdex-get .spdex-formactions > .spdex-button { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; }
+.spdex-get .spdex-formactions > .spdex-button { flex: 1 1 auto; }
 .spdex-qr__code { width: 176px; height: 176px; border: var(--line) solid var(--ink); background: #ffffff; }
 .spdex-qr__address { font-size: 0.75rem; overflow-wrap: anywhere; }
 
