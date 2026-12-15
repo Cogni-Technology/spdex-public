@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { FEE_LEVEL_BLOCKS, MAX_TIP, MIN_TIP, TIP_BLOCKS, readFeeLevel, readWalletFees, suggestedTip } from "./fees.js";
+import { MAX_TIP, MIN_TIP, TIP_BLOCKS, readWalletFees, suggestedTip } from "./fees.js";
 
 const GWEI = 1_000_000_000n;
 const hex = (n: bigint) => `0x${n.toString(16)}`;
@@ -57,25 +57,5 @@ describe("readWalletFees", () => {
 
   it("is the endpoint's gas price on a chain with no base fee", async () => {
     expect(await readWalletFees(endpoint([GWEI], null, 7n * GWEI).read)).toEqual({ type: "legacy", gasPrice: 7n * GWEI });
-  });
-});
-
-describe("readFeeLevel", () => {
-  const history = (baseFees: bigint[] | Error) => async (method: string, params: unknown[]): Promise<unknown> => {
-    expect(method).toBe("eth_feeHistory");
-    expect(params).toEqual([hex(BigInt(FEE_LEVEL_BLOCKS)), "latest", []]);
-    if (baseFees instanceof Error) throw baseFees;
-    return { baseFeePerGas: baseFees.map(hex), reward: [] };
-  };
-
-  it("is the next block's base fee, and the median of the blocks before it", async () => {
-    // The last entry of a fee history is the next block's.
-    expect(await readFeeLevel(history([GWEI, 3n * GWEI, 2n * GWEI, 9n * GWEI]))).toEqual({ base: 9n * GWEI, usual: 2n * GWEI });
-  });
-
-  it("is unknown, never a figure, when the endpoint can't say", async () => {
-    expect(await readFeeLevel(history(new Error("method not found")))).toBeNull();
-    expect(await readFeeLevel(history([GWEI]))).toBeNull();
-    expect(await readFeeLevel(async () => ({ baseFeePerGas: ["lots", "0x1"] }))).toBeNull();
   });
 });

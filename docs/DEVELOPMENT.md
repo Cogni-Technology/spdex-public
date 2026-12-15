@@ -87,14 +87,13 @@ contract for the 8,191 before the head. On the fork that means:
   fork mines a block per transaction, so running the suites many times gets
   there; `pnpm anvil:fork` again starts from the pinned block. A proof lasts
   30 days from its block's time, and the fork's clock runs on from the pinned
-  block's, so a fork's proofs also lapse after 30 days of uptime, long after
-  the currency rates have gone stale ("Determinism rules" in `AGENTS.md`).
+  block's, so a fork's proofs also lapse after 30 days of uptime.
 - **`finalized` is the head less 64.** On a fork of the pinned block whose
   head was 26,000,003, `finalized` answered 25,999,939. Until 64 blocks have
   been mined, that is a real mainnet block, provable for an address that held
-  690 SPX there; after that it is one the fork mined. So **Prove my SPX** and
-  the keeper's `SPDEX_KEEPER_PROVE`, which prove the `finalized` block, work
-  on a fresh fork briefly at most, and only for a real holder.
+  690 SPX there; after that it is one the fork mined. So the
+  keeper's `SPDEX_KEEPER_PROVE`, which proves the `finalized` block, works on a
+  fresh fork briefly at most, and only for a real holder.
 
 A proof is not idempotent: once an address is proven on a shared fork,
 proving the same block again reverts with `NotNewer`, so a test reads
@@ -111,11 +110,7 @@ path): deploying a release's contracts where they are missing
 (`ensureHolderProven`, which reads `validUntil` first), and making a fresh
 key that must sign eligible: it buys 690 SPX with a real swap, then its
 `validUntil` record is written with `anvil_setStorageAt`, the one registry
-write `AGENTS.md` allows, for fresh keys only (`writeEligibleOnFork`). The
-browser suite's community spec also proves two other real holders through
-the page, each at the block after the one it was last proven at, with
-`finalized` pinned to a forked block; that runs about a thousand times on one
-fork, bounded like the recorded proofs by the 8,191 blocks above.
+write `AGENTS.md` allows, for fresh keys only (`writeEligibleOnFork`).
 
 ## The contracts
 
@@ -204,8 +199,7 @@ read, and picks the compiler.
   code, salts and limits under its own prefix, `SOURCES` with each source's
   `features`, the latest release's addresses, `DEPLOYMENTS` and `BATCHERS`):
   `docs/ARCHITECTURE.md`, "One address, checkable from source". The app then
-  expects the contracts at their new addresses and, on a chain where nothing
-  is there yet, offers the one-time deployment; the keeper expects the
+  expects the contracts at their new addresses; the keeper expects the
   batcher at its new address, and `pnpm keeper --deploy-batcher` deploys it.
   Code that handles a vault of any release asks its source's features
   (`featuresOf`, `src/releases.ts`), never a release's name.
@@ -267,23 +261,19 @@ keeper against the fork. Neither the report nor the smoke test is a
 
 ```bash
 pnpm anvil:fork                 # terminal 1 — pinned fork with a verified anchor
-pnpm --filter @spdex/web dev    # terminal 2 — http://localhost:5173
+pnpm dev:fork                   # terminal 2 — the app on it, http://localhost:5173
 ```
 
-On first load the app asks how spDEX should reach Ethereum. Under **Your own
-free key**, enter `http://127.0.0.1:8545` in **Your key's URL** and click
-**Use this** to point it at the fork. `docs/TRY-IT.md` goes on from there: a
-wallet, a swap and an auto-buy.
+`pnpm dev:web` is the same app on Ethereum, over the public service unless
+`.env.local` names another (`VITE_SPDEX_DEFAULT_RPC_URL`). The app has no setting
+for its connection. `docs/TRY-IT.md` goes on from there.
 
 ## Browsers for e2e
 
 `pnpm verify` starts Vite itself, but the fork has to be running already.
-The server it starts names no published address: `playwright.config.ts` sets
-`VITE_SPDEX_APP_URL`, `VITE_SPDEX_SOURCE_URL` and `VITE_SPDEX_FEEDBACK_URL`
-empty in its environment, over anything in your `.env.local`, since the specs
-check the build that names none (no docs links in Help run or Community
-keeping either). A dev server you already started is reused as it is, so stop
-one started with those set before running the browser suite.
+It points the app at the fork (`playwright.config.ts`), whatever your `.env.local`
+says. A dev server you already started on its port is reused as it is, so stop
+one before running the browser suite.
 
 On NixOS, Playwright's downloaded Chromium will not start: it is a generic
 Linux build whose interpreter nothing has patched, so it dies looking for
@@ -323,6 +313,3 @@ since `Orbitron[wght].ttf` has brackets that don't belong in a URL.
 - `packages/ui/src/theme.css` names a system fallback after each face, for
   the moment before a face arrives, and the layout holds with the fallbacks:
   titles wrap and summaries ellipsise rather than overflow.
-- The "I bought" card's PNG embeds the same four files (`lib/culture/card.ts`),
-  read back from the same origin when the PNG is made, so the picture matches
-  the preview.

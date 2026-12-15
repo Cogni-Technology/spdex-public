@@ -17,7 +17,7 @@
 import type { Pref } from "./prefs.js";
 
 /** Bump when the disclaimer's text changes, so every browser is shown it again. */
-export const DISCLAIMER_VERSION = "2026-10c";
+export const DISCLAIMER_VERSION = "2026-12b";
 
 export const DISCLAIMER_KEY = "spdex.disclaimer.v1";
 
@@ -44,9 +44,9 @@ export function disclaimerSeen(
  * publisher accepted on 2026-10-02; a release beyond the prototype should have
  * one read it first. It informs; it is not a clickwrap agreement. Change a
  * word, bump DISCLAIMER_VERSION: 2026-10 shipped, 2026-10b is its text
- * checked again against v2's vaults (who may be paid a buy's fee, and the
- * registry among "its contracts"), and 2026-10c says where the network
- * service is chosen now that it is Welcome's first step, not a first screen.
+ * checked against v2's vaults, 2026-10c and d changed how it named the
+ * connection, and 2026-12 is the auto-buy-only app's: both connections named,
+ * nobody asked to choose.
  *
  * Every sentence must be true of the code (UI rule R3, docs/ARCHITECTURE.md).
  * Re-check these sources whenever a signing path changes:
@@ -54,10 +54,8 @@ export function disclaimerSeen(
  *      point 8's jokes); the token is an ERC-20 with no reserve behind it.
  *      Says nothing about SPX6900's team or plans, which no code here can
  *      check, and uses no wording of spx6900.com's (UI rule R8).
- *   4: no servers (AGENTS.md rule 5); your wallet signs (lib/execute.ts,
- *      lib/submit.ts, the Guard path), every transaction it prepares: since
- *      2026-10-02 nothing in the app signs with a key of its own (the old
- *      spending wallets' withdrawals were removed; senders.ts).
+ *   4: no servers (AGENTS.md rule 5); the wallet signs every transaction the
+ *      app prepares (lib/senders.ts), and nothing in the app holds a key.
  *   5: a vault's terms are fixed when it is created, and `execute`'s one
  *      parameter (v2) names only who receives the caller's own fee, nothing
  *      about the buy (AGENTS.md rule 6; the forge fuzz test that any two
@@ -75,23 +73,15 @@ export function disclaimerSeen(
  *   6: licence AGPL-3.0-or-later in every package.json; "its contracts" are
  *      the vault, factory, batcher and SPX holder registry, all unaudited
  *      (packages/vault; DESIGN.md decision 30).
- *   7: "an official release" is a copy at an address its publisher released
- *      it for, the canonical origins its key is allowlisted to (UI rule R8
- *      allows the word here and nowhere else: `OFFICIAL_RELEASE`); the
- *      built-in service is the publisher's key, used without a screen
- *      where the key is allowlisted, after this text is continued past, and
- *      by a button elsewhere (lib/store.ts `autoBundledRpc`,
- *      `bundledRpcAvailable`; App.tsx); not offered at all without a key or
- *      away from a canonical origin, where the chooser leaves it out
- *      (FirstRun.tsx `ServiceChoices`, Welcome's first step, "Connect to
- *      Ethereum"); another is one click away
- *      (Settings → Network service, Change service); a service sees your
- *      IP address (FirstRun.tsx, the glossary); modules and tip lists are
- *      untrusted (modules/tiplist-spx-community/module.js); settings links
- *      (ConfigIo.tsx); check the build (components/network/VerifyBuild.tsx).
- *   8: rates (lib/money/rates.ts), fee estimates (lib/dca/form.ts), unknown
- *      is never zero (AGENTS.md). "Never shown as zero", not "shown as
- *      unknown": some panels show a dash for a figure they couldn't read.
+ *   7: "an official release" is a copy at an origin the publisher's key is
+ *      allowlisted to (the canonical origins; UI rule R8 allows the word here
+ *      and nowhere else: `OFFICIAL_RELEASE`). Both services, and when each is
+ *      used, are lib/connection.ts's; their names are the release's build
+ *      settings (`.env.defaults`, docs/RPC-RUNBOOK.md): change one there and
+ *      change it here. Nothing is read before the gate is passed
+ *      (lib/useAutoBuy.ts `on`). MoonPay is a plain link (lib/onramp.ts).
+ *   8: prices (lib/prices.ts), the plan in ETH (lib/form.ts), unknown is
+ *      never zero (AGENTS.md).
  */
 
 /**
@@ -109,7 +99,7 @@ export const DISCLAIMER_SECTIONS: readonly { label: string; text: string }[] = [
     text:
       "spDEX is a free, open-source project for the SPX6900 community. It speaks only for itself. No exchange, " +
       "index provider or company mentioned in spDEX built, runs, reviewed or endorses it. A link to something " +
-      "is not an endorsement, and a name on a tip list is not a recommendation.",
+      "is not an endorsement.",
   },
   {
     label: "Not advice.",
@@ -127,7 +117,7 @@ export const DISCLAIMER_SECTIONS: readonly { label: string; text: string }[] = [
     label: "Your keys, your signature.",
     text:
       "spDEX has no servers, and its authors never hold your money or your keys. Your wallet signs every " +
-      "transaction spDEX prepares. Once signed, a transaction can't be undone.",
+      "transaction spDEX prepares. Once signed, a transaction can't be undone. spDEX will never ask for your recovery phrase.",
   },
   {
     label: "Auto-buy vaults.",
@@ -147,16 +137,18 @@ export const DISCLAIMER_SECTIONS: readonly { label: string; text: string }[] = [
   {
     label: "Third-party services.",
     text:
-      "spDEX reads blockchain data through a network service that can see your IP address: the one you choose when you connect to Ethereum. " +
-      `${OFFICIAL_RELEASE}, the publisher's built-in service is among the choices. Relays, keepers, ` +
-      "markets, add-ons, tip lists and settings links come from other people, who can see what you send them. " +
-      "spDEX has no control over any of these. Copies hosted elsewhere may have been modified, so check the build.",
+      "spDEX reads Ethereum through a connection that can see your IP address and the wallet address you connect. " +
+      `${OFFICIAL_RELEASE} that is the publisher's built-in service, Alchemy, and when it doesn't answer, or on any other ` +
+      "copy, a free public one, PublicNode. The footer names the one in use. " +
+      "Wallets, markets, MoonPay and whoever sends a vault's buys are other people's, outside spDEX's " +
+      "control. Copies hosted elsewhere may have been modified.",
   },
   {
     label: "Estimates.",
     text:
-      "Prices, currency conversions, fees and counts are estimates based on blockchain data from your network " +
-      "service. They may be delayed or wrong. If a value can't be read, spDEX never shows it as zero.",
+      "Prices, dollar amounts, fees and dates are estimates based on blockchain data from the connection in use. " +
+      "They may be delayed or wrong. A vault's schedule is in ETH, so what a buy is worth in dollars changes. If a " +
+      "value can't be read, spDEX never shows it as zero.",
   },
   {
     label: "Jokes aren't claims.",
@@ -174,8 +166,7 @@ export const DISCLAIMER_SECTIONS: readonly { label: string; text: string }[] = [
 export const DISCLAIMER_CHANGES = `This text can change. When it does, it is shown again. Version ${DISCLAIMER_VERSION}.`;
 
 /** The footer's one line: the disclaimer in brief, on every page. */
-export const FOOTER_LINE =
-  "Community project. Not financial advice. Unaudited contracts. Transactions can't be undone; you can lose it all.";
+export const FOOTER_LINE = "Community project. Not financial advice. Unaudited.";
 
 // ─── Which keys continue ──────────────────────────────────────────────────────
 

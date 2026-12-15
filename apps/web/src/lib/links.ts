@@ -1,50 +1,26 @@
 /**
- * The addresses spDEX may write into things people keep or follow: where this
- * app is published (on an "I bought" card, in a calendar file), where its
- * source is (in Verify this build's `git clone`), and where people leave
- * feedback (the footer's link).
+ * Where this copy's source is, and where people leave feedback: the footer's
+ * two links.
  *
- * All are build settings, `VITE_SPDEX_APP_URL`, `VITE_SPDEX_SOURCE_URL` and
- * `VITE_SPDEX_FEEDBACK_URL`, set by whoever publishes a release, and all are
- * unset otherwise. spDEX never fills one in itself:
- * - **Not from the address bar.** A card or a calendar file outlives the tab,
- *   and the tab may be a dev server, a shared IPFS gateway or a stranger's
- *   copy. Printing that address would send everyone the file reaches there.
- * - **Not a built-in domain.** Nobody can promise who holds a domain later,
- *   and sending people to a stranger's site in spDEX's name is exactly the
- *   impersonation risk this app warns about. This is also why these aren't
- *   `VITE_SPDEX_CANONICAL_ORIGIN`: that one is set only together with the
- *   bundled network service's key, for its allowlist, and naming it here would
- *   print it on every card.
- *
- * So an unset or unusable setting reads as null, and whatever would print it
- * leaves the link out or says plainly that none is configured. It never shows
- * a placeholder made to look like a link.
+ * Both are build settings, `VITE_SPDEX_SOURCE_URL` and
+ * `VITE_SPDEX_FEEDBACK_URL`, set by whoever publishes a release and unset
+ * otherwise. spDEX never fills one in itself, from the address bar or from a
+ * built-in domain: nobody can promise who holds a domain later, and sending
+ * people to a stranger's site in spDEX's name is the impersonation this app
+ * warns about. An unset or unusable setting reads as null, and its link is
+ * left out.
  */
 
 export interface LinkSettings {
-  appUrl?: string | undefined;
   sourceUrl?: string | undefined;
   feedbackUrl?: string | undefined;
 }
 
 // Read by name, one property each, so the build puts in each value on its own.
 const BUILD_SETTINGS: LinkSettings = {
-  appUrl: import.meta.env.VITE_SPDEX_APP_URL as string | undefined,
   sourceUrl: import.meta.env.VITE_SPDEX_SOURCE_URL as string | undefined,
   feedbackUrl: import.meta.env.VITE_SPDEX_FEEDBACK_URL as string | undefined,
 };
-
-/**
- * Where this release is published, for links written into files: an `https:`
- * address on a public name, without the query or fragment (a card adds its own
- * `#receipt=`). Null when unset or unusable.
- */
-export function shareableAppUrl(settings: LinkSettings = BUILD_SETTINGS): string | null {
-  const url = parsedHttps(settings.appUrl);
-  if (url === null || !isPublicName(url.hostname)) return null;
-  return url.origin + url.pathname;
-}
 
 /**
  * Where the source is published, for `git clone <this>`, exactly as set. Null

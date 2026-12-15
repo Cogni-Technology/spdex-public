@@ -8,11 +8,11 @@
  *
  * It keeps chain id 1, so the app and the suite treat it as Ethereum, and
  * the suite's global setup knows it from `web3_clientVersion` and uses fresh
- * keys and the fork as its own relay. Never point anything holding a real
+ * keys. Never point anything holding a real
  * key at it: a transaction signed for chain 1 here is valid on Ethereum.
  *
- * The base fee is today's. To rehearse a quiet hour (Help run the network is
- * skipped when gas is dear), lower it on this fork alone, before a run:
+ * The base fee is today's. To rehearse a quiet hour, lower it on this fork
+ * alone, before a run:
  *
  *   cast rpc anvil_setNextBlockBaseFeePerGas 100000000 --rpc-url http://127.0.0.1:8547
  */

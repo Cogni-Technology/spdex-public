@@ -1,0 +1,92 @@
+/* The auto-buy page's own pieces, on packages/ui's theme. */
+
+.spdex-app a.spdex-button { text-decoration: none; font-weight: 800; }
+.spdex-app a.spdex-button:not(.spdex-get *) { display: inline-block; }
+@media (max-width: 47.99em) { .spdex-shell__centre { margin-top: 1.5rem; } }
+.spdex-formactions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; margin: 16px 0; }
+.spdex-status { border: var(--line) dashed var(--ink); background: var(--surface); padding: 12px 14px; font-weight: 600; }
+.spdex-walletline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 4px 12px; }
+
+.spdex-narrow { max-width: 32rem; margin-inline: auto; }
+.spdex-amount { display: block; }
+.spdex-amount__box { display: flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--surface); border: var(--line) solid var(--ink); font-family: var(--font-data); font-size: 1.75rem; font-weight: 700; }
+.spdex-amount__box:focus-within { outline: var(--focus-ring) solid var(--ink); outline-offset: 2px; }
+.spdex-amount .spdex-input { flex: 1 1 auto; min-width: 0; padding: 10px 0; border: 0; outline: 0; box-shadow: none; background: none; font-size: inherit; font-weight: inherit; }
+.spdex-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 0 0 18px; }
+.spdex-presets__pick {
+  min-height: 44px;
+  background: var(--surface);
+  border: var(--line) solid var(--ink);
+  color: var(--ink);
+  font-family: var(--font-data);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.spdex-presets__pick:hover { background: var(--paper); }
+.spdex-presets__pick[aria-pressed="true"] { background: var(--c-lime); color: var(--accent-ink); }
+.spdex-every .spdex-toggle { display: flex; }
+.spdex-every .spdex-toggle__option { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 9px 4px; letter-spacing: 0.5px; }
+
+.spdex-problem { margin: 0 0 14px; padding-left: 10px; border-left: 5px solid var(--c-magenta); font-weight: 600; }
+.spdex-buys__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.spdex-buys__head .spdex-field__label { margin: 0; }
+.spdex-buys__count { font-family: var(--font-data); font-size: 1.25rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.spdex-total { margin: 4px 0 0; display: grid; gap: 2px; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.spdex-total > strong { font-size: 1.25rem; }
+/* The bar: a bordered track, lime as far as the square handle, 44px tall to a finger. */
+.spdex-bar {
+  --handle: 28px;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.spdex-bar::-webkit-slider-runnable-track {
+  height: 16px;
+  border: var(--line) solid var(--ink);
+  background: linear-gradient(to right, var(--c-lime) calc(var(--handle) / 2 + var(--filled) * (100% - var(--handle))), var(--surface) 0);
+}
+.spdex-bar::-moz-range-track { height: 12px; border: var(--line) solid var(--ink); background: var(--surface); }
+.spdex-bar::-moz-range-progress { height: 12px; border: var(--line) solid var(--ink); background: var(--c-lime); }
+.spdex-bar::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--handle);
+  height: var(--handle);
+  margin-top: -8px;
+  border: var(--line) solid var(--ink);
+  border-radius: 0;
+  background: var(--c-lime);
+  box-shadow: 3px 3px 0 0 var(--shadow);
+}
+.spdex-bar::-moz-range-thumb { box-sizing: border-box; width: var(--handle); height: var(--handle); border: var(--line) solid var(--ink); border-radius: 0; background: var(--c-lime); box-shadow: 3px 3px 0 0 var(--shadow); }
+.spdex-bar:focus-visible { outline: var(--focus-ring) solid var(--ink); outline-offset: 2px; }
+.spdex-bar:disabled { cursor: default; opacity: 0.5; }
+.spdex-narrow .spdex-formactions > .spdex-button:first-child,
+.spdex-get + .spdex-button { flex: 1 1 auto; }
+.spdex-how { margin: 0; padding-left: 1.1em; }
+.spdex-how li + li { margin-top: 8px; }
+.spdex-row + .spdex-how { margin-top: 14px; }
+.spdex-risk { margin: 0 0 16px; font-size: 0.8125rem; color: var(--text-dim); }
+
+.spdex-get { border: var(--line) solid var(--ink); background: var(--paper); padding: 14px; width: 100%; }
+.spdex-get > :first-child { margin-top: 0; }
+.spdex-get > :last-child { margin-bottom: 0; }
+.spdex-get__links { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 12px; }
+.spdex-qr { margin: 4px 0 0; display: grid; justify-items: center; gap: 6px; text-align: center; }
+.spdex-get .spdex-formactions { align-items: stretch; }
+.spdex-get .spdex-formactions > .spdex-button { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; }
+.spdex-qr__code { width: 176px; height: 176px; border: var(--line) solid var(--ink); background: #ffffff; }
+.spdex-qr__address { font-size: 0.75rem; overflow-wrap: anywhere; }
+
+.spdex-cardhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 14px; }
+.spdex-cardhead > span:last-child:not(:first-child) { flex: 1 1 14rem; }
+.spdex-confirm { margin: 16px 0; border: var(--line) solid var(--ink); background: var(--paper); padding: 14px; }
+.spdex-confirm > p { margin: 0; }
+.spdex-confirm .spdex-formactions { margin-bottom: 0; }
+.spdex-past { list-style: none; margin: 0 0 12px; padding: 0; }
+.spdex-past li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 8px 0; border-bottom: 1px dashed var(--muted); }

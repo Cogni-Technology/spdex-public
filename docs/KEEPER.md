@@ -24,16 +24,14 @@ The keeper and the report also serve the earlier test deployment (release
 window, pay whoever calls `execute()`, and go in batches of their own to its
 own batcher.
 
-To make a due buy now and then, an open spDEX tab will do it from your own
-wallet ([From a tab, without a keeper](#from-a-tab-without-a-keeper)). A
-keeper keeps vaults buying while nobody has spDEX open.
+The app has no button to make a buy (for now), so every buy depends on a keeper:
+one nobody sends in its slot is skipped, and its money stays in the vault.
 
 - [Quick start](#quick-start)
 - [Becoming a community keeper](#becoming-a-community-keeper)
 - [How it earns, and what it costs](#how-it-earns-and-what-it-costs)
 - [Keeping the key and the fees safe](#keeping-the-key-and-the-fees-safe)
 - [Private orderflow](#private-orderflow)
-- [From a tab, without a keeper](#from-a-tab-without-a-keeper)
 - [When it sends](#when-it-sends)
 - [Watching it](#watching-it)
 - [The report](#the-report)
@@ -164,20 +162,12 @@ owner, and 690 SPX (`MIN_SPX`) and 30 days are constants in its code.
    carrying the `finalized` block's header and two Merkle proofs from
    `eth_getProof`, which together show the wallet's SPX balance at that
    block; the registry checks the header against the block's real hash.
-   Anyone may send anyone's proof, and it moves no money. Two ways:
-   - In spDEX: **Help run the network** → **Community keeping**, with the
-     wallet connected, **Prove my SPX**. Or, from any other wallet (a hot
-     browser wallet paying the gas), **Prove another address**, so the cold
-     wallet never touches a browser. When your network service refuses
-     `eth_getProof`, the panel shows the requests to run against another
-     service and checks the proof you paste back against your own service's
-     block hash before sending it.
-   - From the keeper: `SPDEX_KEEPER_PROVE=1` (off by default) proves
-     `rewardTo` when it has no proof, and again once its proof has five days
-     or less left. The hot key pays the gas; the SPX never leaves the cold
-     wallet. The endpoint must answer `eth_getProof` for the `finalized`
-     block (`docs/RPC-RUNBOOK.md`, "Proving SPX held: `eth_getProof`", says
-     which services do).
+   Anyone may send anyone's proof, and it moves no money. `SPDEX_KEEPER_PROVE=1`
+   (off by default) has the keeper prove `rewardTo` when it has no proof, and
+   again once its proof has five days or less left. The hot key pays the gas; the
+   SPX never leaves the cold wallet. The endpoint must answer `eth_getProof` for
+   the `finalized` block (`docs/RPC-RUNBOOK.md`, "Proving SPX held:
+   `eth_getProof`", says which services do).
 
    A proof costs about 655,000 to 685,000 gas, about 0.00007 ETH at 0.1 gwei,
    once every 30 days (`docs/ARCHITECTURE.md`, "The SPX holder registry",
@@ -186,9 +176,7 @@ owner, and 690 SPX (`MIN_SPX`) and 30 days are constants in its code.
    that would not move the wallet's expiry later reverts with `NotNewer`, and
    a revert-protected endpoint drops it unpaid.
 3. **Run a keeper** with `SPDEX_KEEPER_REWARD_TO` set to that wallet
-   ([Quick start](#quick-start)), or press **Help run the network** in an
-   open tab, which pays the connected wallet
-   ([From a tab, without a keeper](#from-a-tab-without-a-keeper)).
+   ([Quick start](#quick-start)).
 
 **What proving makes public.** A proof's `Proven` event says, for good, that
 the address held 690 SPX, and each of your keeper's batches names `rewardTo`
@@ -197,8 +185,7 @@ keeper's key in public. That is why the SPX goes in a wallet kept for it.
 
 **When a proof lapses.** A proof lasts 30 days from the proven block's time,
 through its last second. The keeper logs when its `rewardTo`'s proof will
-lapse, whether or not it proves, and the app shows a banner from five days
-before. A lapsed or missing proof, or SPX moved out of the wallet, does not
+lapse, whether or not it proves. A lapsed or missing proof, or SPX moved out of the wallet, does not
 stop the keeper: it leaves in-window buys to holders and makes them after
 their windows like any other caller.
 
@@ -215,10 +202,9 @@ chosen").
 **What the bar does and doesn't filter.** It really checks "held 690 SPX at
 the end of some block in the last 30 days": SPX borrowed inside the buying
 transaction, from Uniswap v4 for no fee, meets the check at each buy
-(`docs/UNISWAP-V4.md`, "What the PoolManager lends", has the figures). A bot
-that buys 690 SPX keeps like anyone, and inside each window the fastest
-eligible keeper wins (the rest: `docs/THREAT-MODEL.md`, "The community window
-and the SPX holder registry"). If one `rewardTo` wins more than half of
+(`docs/THREAT-MODEL.md`, "The community window and the SPX holder registry",
+has the figures). A bot that buys 690 SPX keeps like anyone, and inside each
+window the fastest eligible keeper wins. If one `rewardTo` wins more than half of
 window buys for 30 days, sharing them out by turns among holders is formally
 reconsidered ([The report](#the-report)).
 
@@ -379,34 +365,6 @@ with `docker compose up -d --force-recreate`. It is used for sending only
 public mempool when it fails. If your send endpoint is private but does not
 drop reverting transactions, set `SPDEX_KEEPER_SEND_PRIVATE=0`. Set to `1`
 with no send endpoint, it is refused: every send would go to the public one.
-
-## From a tab, without a keeper
-
-**Help run the network**, at the foot of spDEX's page, makes the buys due
-right now, once, from the connected wallet, which it names as `rewardTo`,
-through the shared batcher and the keeper's own selection (`selectBatch`, at
-most 20 vaults, planning no loss). Unlike a keeper:
-
-- **Holders first.** A buy inside its community window is offered only to an
-  eligible wallet, the wallet's own vaults included (their cards' **Trigger
-  now** makes those); any other is told why, with a link to
-  [Becoming a community keeper](#becoming-a-community-keeper).
-- **Private sending only**, with no public fallback, from a wallet that can
-  sign without broadcasting (`eth_signTransaction`).
-- **Only when the fees cover the cost**: `minRewards`, the test-run's gas ×
-  1.1 × the price signed, goes on chain, so a batch that would earn less
-  reverts.
-- **Once, when pressed.** Nothing runs in the background or is read about the
-  wallet until **See which buys are due** is pressed, and its address becomes
-  public as the one that made the buys.
-
-**Community keeping**, a closed fold below it, works without private
-sending: the wallet's eligibility and its SPX against the 690, **Prove my
-SPX**, **Prove another address** and **Paste a proof** (step 2 above), and a
-reminder from five days before a proof lapses. How both work:
-`docs/ARCHITECTURE.md`, "Helping run the network" and "Community keeping";
-what the Guard checks: `docs/THREAT-MODEL.md`, "Helping run the network: a
-batch from your own wallet".
 
 ## When it sends
 
@@ -575,7 +533,7 @@ endpoint's host (never its URL).
 `dueSince` its `Bought` event records and the transaction's sender where
 known: `this-keeper` (your own keeper's, first whatever else is true),
 `community` (another community keeper, inside the buy's window), `owner` (the
-owner's own **Trigger now**), `returned` (someone else paid the fee back to
+owner's own **Buy now**), `returned` (someone else paid the fee back to
 the owner), or `open` (anyone, after the window); empty when what it depends
 on is unknown. The earlier test deployment's buys are `owner` or `caller`,
 and only its batcher has a `swept` figure (the shared batcher holds no WETH).
@@ -606,7 +564,7 @@ without gaps, every batch's `earned` equals the fees of the buys it made,
 every buy with a community window can be placed in or out of it, and any
 block range the endpoint would not serve is listed. Some things are
 unknowable on purpose, because the app records nothing about its users:
-swaps made in the app as such, forms abandoned, errors people saw, which
+forms abandoned, errors people saw, which
 frontend created a vault, and who uses the app. Feedback comes through
 GitHub issues, when people choose to write one.
 
@@ -614,7 +572,7 @@ GitHub issues, when people choose to write one.
 
 The factory, where vaults are created, and the SPX holder registry it names
 (deployed first) are deployed at a release (`docs/RELEASE.md`), or on a fork
-by the app's **Set up vaults on this network**. One batcher, bound to no factory and built for
+by `pnpm dev:fork`. One batcher, bound to no factory and built for
 WETH alone, serves every release whose vaults take `rewardTo`; a fixed one is
 one more entry in `deployments.json`'s `batchers`. All are deployed through
 the deterministic deployer, so their addresses follow from the source and
@@ -711,8 +669,7 @@ Fund the printed address first: `pnpm dev:fund 0xTheAddress` from the
 repository root. The profile keeps its state in a volume of its own, which
 belongs to one key: with another key, add `--reset-state` once. An idle
 fork's clock moves only when a block is mined, so a later buy comes due, and
-a community window ends, only after some transaction
-([TRY-IT.md](TRY-IT.md#watch-a-buy-with-spdex-closed) shows how).
+a community window ends, only after some transaction.
 
 No keeper is a community keeper on the fork: a fresh key holds no SPX, and
 the fork can't prove a block it mined (its state roots are empty). To make

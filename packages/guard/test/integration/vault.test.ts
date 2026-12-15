@@ -1,30 +1,19 @@
 /**
  * `VaultGuard` against real simulations of the four vault transactions, of
- * both releases, and of a proof of SPX held, on the local fork.
+ * both releases, on the local fork.
  *
- * The red-team suite scripts the simulated logs, in the shapes a simulation on
- * this fork produced, and proves the Guard's verdict on each. This proves the
- * other half: that `eth_simulateV1` reports a vault's creation, funding, buy
- * and closing, and the registry's record of a proof, the way those scripts
- * assume — ether by value as traced transfers, WETH wrapped and unwrapped as
- * `Deposit` and `Withdrawal` with no `Transfer`, the factory's announcement,
- * the vault's own events and the registry's `Proven` — so that an honest
- * transaction built with `@spdex/vault`'s encoders comes back `verified`, and
- * one whose creation lands anywhere but predicted, or whose proof is of
- * another block, does not.
+ * The red-team suite scripts the simulated logs and proves the Guard's verdict
+ * on each. This proves the other half: that `eth_simulateV1` reports a vault's
+ * creation, funding, buy and closing the way those scripts assume, so an
+ * honest transaction built with `@spdex/vault`'s encoders comes back
+ * `verified`, and one whose creation lands anywhere but predicted does not.
  *
- * The transactions really sent: each vault's creation, from a fresh address,
- * funded for one buy, because funding, triggering and closing need a vault to
- * act on — a v2 vault, and a v1 vault on v1's frozen factory, which the app
- * still funds, triggers and closes. Those three are only simulated, and each
- * vault is then closed for real, so nothing is left on the shared fork for a
- * keeper to find. The v2 vault's buy is triggered inside its community window:
- * the owner's exception, which needs no SPX holder. Proofs are only
- * simulated, except that the one holder the fork suites share, 0xb007…bb8e,
- * is proven from its recorded proof by a fresh key when nothing has proven it
- * yet, as every suite that needs it does. Its clock is never touched. Each
- * release is deployed first if the fork doesn't have it yet, from a fresh
- * address, as the vault package's own tests do.
+ * What is really sent: each vault's creation, from a fresh address, funded for
+ * one buy, since funding, triggering and closing need a vault to act on; and
+ * each vault's closing, so nothing is left on the shared fork for a keeper to
+ * find. The v2 vault's buy is simulated inside its community window: the
+ * owner's exception. The clock is never touched. Each release is deployed
+ * first if the fork doesn't have it yet, from a fresh address.
  *
  * Requires a fork: `pnpm anvil:fork`.
  */
@@ -44,10 +33,8 @@ import {
 } from "@spdex/chain";
 import {
   MAINNET_DEPLOYMENT,
-  MAINNET_REGISTRY,
   V1_MAINNET_FACTORY,
   buyFee,
-  buildHolderProof,
   defaultCommunityWindow,
   deployReleaseCalls,
   encodeClose,
@@ -55,11 +42,9 @@ import {
   encodeExecute,
   encodeExecuteV1,
   encodeFund,
-  encodeProve,
   factoryAddress,
   fundingRoom,
   predictVault,
-  proveGasLimit,
   readVault,
   readVaultNonce,
   termsOfPlan,
@@ -69,9 +54,7 @@ import {
   type VaultRelease,
   type VaultState,
 } from "@spdex/vault";
-import { VaultGuard, findVaultNonce, readBlockHash, type VaultClaim, type VaultGuardOptions, type VaultTxPlan } from "../../src/vault.js";
-import { SecondOpinionPair, pinnedBlock } from "../../src/second-opinion.js";
-import { EARLIER, FORGED, FORGED_HASH, PROOF, PROVEN_TOPIC, provePlan } from "../redteam/fixtures/proof.js";
+import { VaultGuard, findVaultNonce, type VaultClaim, type VaultTxPlan } from "../../src/vault.js";
 
 /** The environment, read without Node's types, which this package does not carry. */
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
@@ -134,14 +117,6 @@ async function ensureRelease(release: VaultRelease): Promise<void> {
   }
 }
 
-/** The person's own service, as the Engine hands it to the Guard: the block's hash, by number. */
-const serviceBlockHash: NonNullable<VaultGuardOptions["blockHash"]> = (n) => readBlockHash(rpc, n);
-
-/** `validUntil(holder)` on the registry, at the latest block: the one record it keeps. */
-async function validUntilOf(holder: Address): Promise<bigint> {
-  return BigInt((await rpc("eth_call", [{ to: MAINNET_REGISTRY, data: `0x9604fd85${holder.slice(2).toLowerCase().padStart(64, "0")}` }, "latest"])) as string);
-}
-
 /** `inner`, counting its test-runs: a refusal before any shows the static layer refused. */
 function counting(inner: SimulationProvider): SimulationProvider & { runs: number } {
   const counted = {
@@ -192,7 +167,6 @@ describe("VaultGuard on the fork", () => {
     };
     plan = {
       id: "dca-guard-fork",
-      paused: true,
       chainId: CHAIN_ID,
       sell: NATIVE_TOKEN,
       buy: TOKENS.SPX.address,
@@ -200,7 +174,6 @@ describe("VaultGuard on the fork", () => {
       intervalSeconds: 3_600,
       maxBuys: 3,
       startAt: Number(chainTime),
-      signer: "vault",
     };
     nonce = await readVaultNonce(rpc, factory, owner.address);
   });
@@ -353,7 +326,6 @@ describe("VaultGuard on the fork, a v1 vault", () => {
     claim = { address: vault, owner: state.owner, nonce, terms: state.terms, release: state.release };
     plan = {
       id: "dca-guard-fork-v1",
-      paused: true,
       chainId: CHAIN_ID,
       sell: NATIVE_TOKEN,
       buy: TOKENS.SPX.address,
@@ -361,7 +333,6 @@ describe("VaultGuard on the fork, a v1 vault", () => {
       intervalSeconds: 3_600,
       maxBuys: 2,
       startAt: Number(chainTime),
-      signer: "vault",
       vault,
     };
   });
@@ -409,129 +380,5 @@ describe("VaultGuard on the fork, a v1 vault", () => {
 
     await send(owner.key, vault, encodeClose());
     expect((await readVault(rpc, vault, { factory: V1_MAINNET_FACTORY }))?.closed).toBe(true);
-  });
-});
-
-/**
- * The sixth transaction on the fork: real proofs, recorded from mainnet for
- * blocks the fork took from it (anvil can't prove the blocks it mines), sent
- * to the registry this build deploys. A proof is only ever simulated here,
- * but for the one holder every fork suite shares, which is proven by a fresh
- * key the way the vault package's suites do it, so that "already proven" is
- * a state this file can count on.
- */
-describe("VaultGuard on the fork, a proof of SPX held", () => {
-  const SAME_FORK_URL = FORK_URL.includes("127.0.0.1") ? FORK_URL.replace("127.0.0.1", "localhost") : FORK_URL.replace("localhost", "127.0.0.1");
-  /** Another real holder, 1,992 SPX at the pinned block, that no suite ever proves: only simulated. */
-  const UNPROVEN: Address = "0xd75110fc7a983e50e4b3a03434a8b524db4b5b7e";
-  const guardOn = (provider: SimulationProvider) =>
-    new VaultGuard(provider, { chainId: CHAIN_ID, requireSimulation: true, blockHash: serviceBlockHash });
-
-  let prover: { key: Hex; address: Address };
-
-  beforeAll(async () => {
-    expect(Number(BigInt((await rpc("eth_chainId", [])) as string))).toBe(CHAIN_ID);
-    await ensureRelease("v2");
-    prover = await freshAccount(ETHER);
-  });
-
-  /** `inner`, test-running as of `base`: the block after it, pinned as the second opinion pins one. A read of the past; nothing is sent. */
-  async function asOf(inner: SimulationProvider, base: bigint): Promise<SimulationProvider> {
-    const header = (await rpc("eth_getBlockByNumber", [hex(base), false])) as { hash: Hex; timestamp: string; gasLimit: string };
-    const block = pinnedBlock({ number: base, hash: header.hash, timestamp: BigInt(header.timestamp), gasLimit: BigInt(header.gasLimit) });
-    return { kind: inner.kind, isAvailable: () => inner.isAvailable(), simulate: (request) => inner.simulate({ ...request, block }) };
-  }
-
-  it("reads the pinned block's hash from the fork as mainnet's: the hash the recorded proof was built against", async () => {
-    expect(await serviceBlockHash(PROOF.blockNumber)).toBe(PROOF.blockHash);
-    expect(await serviceBlockHash(EARLIER.blockNumber)).toBe(EARLIER.blockHash);
-  });
-
-  it("verifies 0xb007…bb8e's recorded proof of block 26,000,000, as of a block before anything on this fork proved it", async () => {
-    let provider: SimulationProvider = new EthSimulateV1Provider(rpc);
-    if ((await validUntilOf(PROOF.holder)) >= PROOF.validUntil) {
-      // Proven here already, by another suite or an earlier run: test-run it
-      // as of the block before the registry's first record of it.
-      const records = (await rpc("eth_getLogs", [
-        { address: MAINNET_REGISTRY, topics: [PROVEN_TOPIC, `0x${PROOF.holder.slice(2).padStart(64, "0")}`], fromBlock: hex(PROOF.blockNumber + 1n), toBlock: "latest" },
-      ])) as { blockNumber: string }[];
-      expect(records.length).toBeGreaterThan(0);
-      provider = await asOf(provider, BigInt(records[0]!.blockNumber) - 1n);
-    }
-    const verdict = await guardOn(provider).check(provePlan({ chainId: CHAIN_ID, account: prover.address }));
-    expect(verdict.violations).toEqual([]);
-    expect(verdict.level).toBe("verified");
-  });
-
-  it("refuses it once the holder is proven, saying so in words (`NotNewer`), on one service and on two", async () => {
-    if ((await validUntilOf(PROOF.holder)) < PROOF.validUntil) {
-      // As anyone may, and as the vault package's suites do: from a fresh key.
-      const data = encodeProve(PROOF);
-      const estimate = BigInt((await rpc("eth_estimateGas", [{ from: prover.address, to: MAINNET_REGISTRY, data }])) as string);
-      const receipt = await sendRaw(prover.key, MAINNET_REGISTRY, data, 0n, proveGasLimit(estimate));
-      if (BigInt(receipt.status) !== 1n) expect((await validUntilOf(PROOF.holder)) >= PROOF.validUntil, "proven by another suite in between").toBe(true);
-    }
-    expect(await validUntilOf(PROOF.holder)).toBeGreaterThanOrEqual(PROOF.validUntil);
-
-    const plan = provePlan({ chainId: CHAIN_ID, account: prover.address });
-    const verdict = await guardOn(new EthSimulateV1Provider(rpc)).check(plan);
-    expect(verdict.level).toBe("rejected");
-    expect(verdict.violations.map((v) => v.code)).toEqual(["SIMULATION_REVERTED"]);
-    expect(verdict.violations[0]!.message).toMatch(/^the proof would revert: this address is already proven until /);
-
-    const pair = new SecondOpinionPair({ primaryRpc: rpc, secondRpc: httpRpc(SAME_FORK_URL), host: "localhost" });
-    const both = await guardOn(pair.provider(new EthSimulateV1Provider(rpc))).check(plan);
-    expect(both.level).toBe("rejected");
-    expect(both.violations.map((v) => v.code)).toEqual(["SIMULATION_REVERTED"]);
-  });
-
-  it("verifies a holder nobody has proven here, its proof built from the fork by the app's own builder, with a second opinion", async () => {
-    const proof = await buildHolderProof(rpc, UNPROVEN, { block: PROOF.blockNumber });
-    expect(proof.blockHash).toBe(PROOF.blockHash);
-    const plan = provePlan({
-      chainId: CHAIN_ID,
-      account: prover.address,
-      holder: proof.holder,
-      blockNumber: proof.blockNumber,
-      blockHash: proof.blockHash,
-      header: proof.header,
-      accountProof: proof.accountProof,
-      storageProof: proof.storageProof,
-    });
-    const pair = new SecondOpinionPair({ primaryRpc: rpc, secondRpc: httpRpc(SAME_FORK_URL), host: "localhost" });
-    const verdict = await guardOn(pair.provider(new EthSimulateV1Provider(rpc))).check(plan);
-    if ((await validUntilOf(UNPROVEN)) < proof.validUntil) {
-      expect(verdict.violations).toEqual([]);
-      expect(verdict.warnings).toEqual([]);
-      expect(verdict.level).toBe("verified");
-    } else {
-      // Proven by something else on this fork after all: the registry refuses it instead.
-      expect(verdict.level).toBe("rejected");
-      expect(verdict.violations.map((v) => v.code)).toEqual(["SIMULATION_REVERTED"]);
-    }
-  });
-
-  it("refuses the same proof claimed for a different block number, before any test-run", async () => {
-    // Block 25,999,999, with the hash the fork itself gives it.
-    const counted = counting(new EthSimulateV1Provider(rpc));
-    const other = PROOF.blockNumber - 1n;
-    const otherHash = await serviceBlockHash(other);
-    expect(otherHash).not.toBeNull();
-    const verdict = await guardOn(counted).check(provePlan({ chainId: CHAIN_ID, account: prover.address, blockNumber: other, blockHash: otherHash! }));
-    expect(verdict.level).toBe("rejected");
-    expect(verdict.violations.map((v) => v.code)).toEqual(["VAULT_MALFORMED", "VAULT_MALFORMED"]);
-    // Or with block 26,000,000's hash kept, and only the number changed.
-    const renumbered = await guardOn(counted).check(provePlan({ chainId: CHAIN_ID, account: prover.address, blockNumber: other }));
-    expect(renumbered.violations.map((v) => v.code)).toEqual(["VAULT_MALFORMED"]);
-    expect(counted.runs).toBe(0);
-  });
-
-  it("refuses a made-up header for block 26,000,000 that agrees with itself, by the fork's own hash for that block", async () => {
-    const counted = counting(new EthSimulateV1Provider(rpc));
-    const verdict = await guardOn(counted).check(provePlan({ chainId: CHAIN_ID, account: prover.address }, FORGED));
-    expect(verdict.level).toBe("rejected");
-    expect(verdict.violations.map((v) => v.code)).toEqual(["VAULT_MALFORMED"]);
-    expect(verdict.violations[0]!.detail).toMatchObject({ expected: PROOF.blockHash, actual: FORGED_HASH });
-    expect(counted.runs).toBe(0);
   });
 });

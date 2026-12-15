@@ -19,8 +19,7 @@ const settings = smokeSettings(env);
 const executablePath = env["SPDEX_CHROMIUM_PATH"];
 const launchOptions = executablePath ? { executablePath } : {};
 
-// e2e/fixtures.ts's page helpers (seedConfig, openTile…) read the endpoint
-// and the chain from these; here they are the smoke run's, not the pinned fork's.
+// e2e/fixtures.ts reads the endpoint and the chain from these; here they are the smoke run's, not the pinned fork's.
 process.env["SPDEX_FORK_URL"] = settings.rpcUrl;
 process.env["SPDEX_FORK_CHAIN_ID"] = "1";
 

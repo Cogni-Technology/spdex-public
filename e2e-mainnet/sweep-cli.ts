@@ -17,7 +17,6 @@
  * nothing real either.
  */
 
-import { encodeErc20Transfer } from "../packages/core/src/index.js";
 import {
   addressOfKey,
   prepareTransaction,
@@ -100,6 +99,10 @@ async function sendAndWait(key: Hex, tx: PreparedTransaction, what: string): Pro
     await new Promise((resolve) => setTimeout(resolve, 6_000));
   }
 }
+
+/** `transfer(to, amount)`. */
+const encodeErc20Transfer = (recipient: string, amount: bigint): Hex =>
+  `0xa9059cbb${recipient.replace(/^0x/, "").toLowerCase().padStart(64, "0")}${amount.toString(16).padStart(64, "0")}`;
 
 // Vaults first: closing one sends its WETH to its owner, as ETH, for the steps after.
 for (const factory of FACTORIES) {

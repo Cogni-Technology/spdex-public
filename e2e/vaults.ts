@@ -30,11 +30,16 @@
  * auto-buy spec does.
  */
 
-import { expect, type BrowserContext, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, type BrowserContext, type Route } from "@playwright/test";
 import { addressOfKey, generateSpendingKey, prepareTransaction, signPrepared } from "../packages/chain/src/index.js";
 import { headlessWalletScript } from "../packages/testing/src/wallet.js";
-import { localClock } from "../apps/web/src/lib/steps.js";
-import { FORK_HOLDER, encodeV1CreateVault, ensureHolderProven, ensureReleasesOnFork, forkChainTime } from "../packages/testing/src/vaultFork.js";
+import {
+  FORK_HOLDER,
+  encodeV1CreateVault,
+  ensureHolderProven,
+  ensureReleasesOnFork,
+  forkChainTime,
+} from "../packages/testing/src/vaultFork.js";
 import {
   DEPLOYMENTS,
   MAINNET_BATCHER,
@@ -44,6 +49,7 @@ import {
   V1_MAINNET_FACTORY,
   encodeClose,
   encodeCreateVault,
+  encodeTrigger,
   factoryAddress,
   readVault,
   vaultBudget,
@@ -88,39 +94,6 @@ export const REGISTRY = MAINNET_REGISTRY.toLowerCase() as Hex;
 export const HOLDER = FORK_HOLDER;
 
 export const ETHER = 10n ** 18n;
-
-/**
- * `shown` ("14:32") is this device's clock at some second from `from` to `to`
- * (unix seconds), written as the app writes a time of day (`localClock`):
- * hours and minutes, 24-hour, in this device's time zone, which the browser
- * shares with the test.
- */
-export function expectClockWithin(shown: string, from: number, to: number): void {
-  const minutes = new Set<string>();
-  for (let t = from - (from % 60); t <= to; t += 60) minutes.add(localClock(t));
-  expect([...minutes], `"${shown}" as a time from ${new Date(from * 1000).toISOString()} to ${new Date(to * 1000).toISOString()}`).toContain(shown);
-}
-
-/** "0.00125" ETH → wei, exactly: the figures a sentence on the page states. */
-export function parseEther(text: string): bigint {
-  const [whole, fraction = ""] = text.split(".");
-  return BigInt(whole!) * ETHER + BigInt(fraction.padEnd(18, "0").slice(0, 18) || "0");
-}
-
-/**
- * `stated` is `exact` rounded up to the four significant digits the page
- * shows costs in: never below it, and above it by less than a thousandth.
- */
-export function expectRoundedUp(stated: bigint, exact: bigint): void {
-  expect(stated).toBeGreaterThanOrEqual(exact);
-  expect((stated - exact) * 1000n).toBeLessThan(exact);
-}
-
-/** `shown` is `exact` to the six significant digits a card's figures use. */
-export function expectSixDigits(shown: bigint, exact: bigint): void {
-  const gap = shown > exact ? shown - exact : exact - shown;
-  expect(gap * 100_000n).toBeLessThanOrEqual(exact);
-}
 
 // ── Accounts ─────────────────────────────────────────────────────────────
 
@@ -179,12 +152,6 @@ export interface KeyWallet {
   address: Hex;
   /** Every transaction signed and sent for the page, in order. */
   hashes: Hex[];
-  /**
-   * Every transaction signed for the page and handed back unsent
-   * (`eth_signTransaction`, for private sending), with the gas limit and
-   * price it was signed at, in order.
-   */
-  signed: { hash: Hex; gas: bigint; gasPrice: bigint }[];
 }
 
 /**
@@ -195,16 +162,27 @@ export interface KeyWallet {
  * coming back after closing spDEX — has the same wallet without being set up
  * again, and finds whatever the earlier page saved.
  */
-export async function keyWallet(context: BrowserContext, account: Account): Promise<KeyWallet> {
-  const wallet: KeyWallet = { address: account.address, hashes: [], signed: [] };
-  await context.addInitScript(headlessWalletScript({ rpcUrl: FORK_URL, address: account.address, chainId: FORK_CHAIN_ID }));
+export async function keyWallet(
+  context: BrowserContext,
+  account: Account,
+  options: { trusted?: boolean } = {},
+): Promise<KeyWallet> {
+  const wallet: KeyWallet = { address: account.address, hashes: [] };
+  await context.addInitScript(
+    headlessWalletScript({
+      rpcUrl: FORK_URL,
+      address: account.address,
+      chainId: FORK_CHAIN_ID,
+      ...(options.trusted === undefined ? {} : { trusted: options.trusted }),
+    }),
+  );
   await context.route(
     (url) => url.href.startsWith(FORK_URL),
     async (route: Route) => {
       const request = route.request();
       if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS });
       const body = jsonRpcRequest(request.postData());
-      if (body === null || (body.method !== "eth_sendTransaction" && body.method !== "eth_signTransaction")) return route.continue();
+      if (body === null || body.method !== "eth_sendTransaction") return route.continue();
 
       const reply = (payload: object) =>
         route.fulfill({
@@ -213,32 +191,6 @@ export async function keyWallet(context: BrowserContext, account: Account): Prom
           contentType: "application/json",
           body: JSON.stringify({ jsonrpc: "2.0", id: body.id, ...payload }),
         });
-      if (body.method === "eth_signTransaction") {
-        // Signed exactly as asked (nonce, gas and price included) and handed
-        // back: the page posts it to its relay itself.
-        const tx = (body.params?.[0] ?? {}) as Record<string, string | undefined>;
-        if ((tx["from"] ?? "").toLowerCase() !== account.address || !tx["to"]) {
-          return reply({ error: { code: 4100, message: `this test wallet signs only for ${account.address}, to an address` } });
-        }
-        try {
-          const gas = BigInt(tx["gas"]!);
-          const gasPrice = BigInt(tx["gasPrice"]!);
-          const signed = await signPrepared(account.key, {
-            from: account.address,
-            chainId: Number(BigInt(tx["chainId"] ?? FORK_CHAIN_ID)),
-            nonce: Number(BigInt(tx["nonce"]!)),
-            to: tx["to"].toLowerCase() as Hex,
-            data: (tx["data"] ?? "0x") as Hex,
-            value: BigInt(tx["value"] ?? "0x0"),
-            gas,
-            fees: { type: "legacy", gasPrice },
-          });
-          wallet.signed.push({ hash: signed.hash.toLowerCase() as Hex, gas, gasPrice });
-          return reply({ result: signed.raw });
-        } catch (error) {
-          return reply({ error: { code: -32000, message: error instanceof Error ? error.message : String(error) } });
-        }
-      }
       const tx = (body.params?.[0] ?? {}) as { from?: string; to?: string; data?: string; value?: string; gas?: string };
       if ((tx.from ?? "").toLowerCase() !== account.address || !tx.to) {
         return reply({ error: { code: 4100, message: `this test wallet sends only from ${account.address}, to an address` } });
@@ -304,94 +256,6 @@ export function chainNow(): Promise<bigint> {
   return forkChainTime(forkRpc);
 }
 
-// ── The form ─────────────────────────────────────────────────────────────
-
-/** The one plan card on the page. Plan ids are random, so it is found by its prefix. */
-export function planCard(page: Page): Locator {
-  return page.locator('[data-testid^="dca-plan-"]');
-}
-
-/** A card's history entries of one kind ("bought", "closed", …). */
-export function history(card: Locator, kind: string): Locator {
-  return card.locator(`[data-testid^="dca-run-"][data-kind="${kind}"]`);
-}
-
-/** What the form says the vault will cost, before anything is sent. */
-export interface VaultQuote {
-  /** "One confirmation puts in X ETH": what it sends, rounded up. */
-  sends: bigint;
-  /** The summary's "Y ETH in all": every buy, exactly. */
-  forBuys: bigint;
-  /** The fees' breakdown, "Z ETH in buy fees": every buy's fee, rounded up. */
-  forFees: bigint;
-  /** The fees' breakdown, "(F ETH a buy": one buy's fee, rounded up. */
-  feeEach: bigint;
-}
-
-/**
- * What the form says a vault plan sends, from where it says it: the setup
- * line, the summary's total, and the fees' breakdown one tap away (a `Term`'s
- * tip is in the page, folded or not).
- */
-export async function vaultFigures(page: Page): Promise<VaultQuote> {
-  const setup = ((await page.getByTestId("dca-form-vault-setup-cost").textContent()) ?? "").trim();
-  const sends = /^One confirmation puts in ([\d.]+) ETH: the buys and their fees\.$/.exec(setup);
-  expect(sends, setup).not.toBeNull();
-  const summary = ((await page.getByTestId("dca-form-summary").textContent()) ?? "").replace(/\s+/g, " ");
-  const forBuys = /: ([\d.]+) ETH in all/.exec(summary);
-  expect(forBuys, summary).not.toBeNull();
-  await expect(page.getByTestId("dca-form-fees-breakdown")).toHaveCount(1, { timeout: 60_000 });
-  const breakdown = ((await page.getByTestId("dca-form-fees-breakdown").textContent()) ?? "").replace(/\s+/g, " ");
-  const fees = /([\d.]+) ETH in buy fees \(([\d.]+) ETH a buy/.exec(breakdown);
-  expect(fees, breakdown).not.toBeNull();
-  return { sends: parseEther(sends![1]!), forBuys: parseEther(forBuys![1]!), forFees: parseEther(fees![1]!), feeEach: parseEther(fees![2]!) };
-}
-
-/**
- * Connect, open Recurring and fill in a vault plan: `amount` ETH → SPX every
- * day, `count` times, at the default 2% allowance. Returns Start, enabled,
- * and what the form says the one confirmation will send.
- */
-export async function fillVaultForm(page: Page, amount: string, count: number): Promise<{ start: Locator; quote: VaultQuote }> {
-  await page.getByTestId("connect-button").click();
-  await page.getByTestId("buy-mode-recurring").click();
-  // The vault first: choosing it resets the pair, and with it an amount
-  // typed for another token.
-  const choice = page.getByTestId("dca-form-signer-vault");
-  await expect(choice.getByRole("radio")).toBeEnabled({ timeout: 60_000 });
-  // The name the user chose for a vault plan, with what it is in its short line.
-  await expect(choice.locator(".spdex-choice__title")).toHaveText("Set and forget");
-  await expect(choice).toContainText("no tab needed");
-  await choice.getByRole("radio").check();
-  await page.getByTestId("dca-form-amount").fill(amount);
-  await page.getByTestId("dca-form-count").fill(String(count));
-  await expect(choice.getByTestId("dca-form-vault-badge")).toHaveText("Unaudited");
-  // A vault pays with ETH and buys SPX, and nothing else: the form sets the
-  // pair and holds it there.
-  await expect(page.getByTestId("dca-form-sell")).toHaveValue("ETH");
-  await expect(page.getByTestId("dca-form-buy")).toHaveValue("SPX");
-  await expect(page.getByTestId("dca-form-sell")).toBeDisabled();
-  await expect(page.getByTestId("dca-form-vault-slippage-200")).toHaveAttribute("aria-pressed", "true");
-  // SPX holders first, in view on the choice (UI rule R6); who may earn its
-  // fee, and for how long, one tap away in How auto-buy works: a daily plan's
-  // window is the default 30 minutes. Choosing another is Expert's alone
-  // (expert.spec.ts), so Simple shows no control for it.
-  await expect(choice).toContainText("SPX holders first");
-  await expect(page.getByTestId("dca-form-vault-window-line")).toHaveText(
-    "SPX holders can earn this plan's fee for its first 30 minutes after each buy falls due; then anyone can.",
-  );
-  await expect(page.getByTestId("dca-form-vault-window")).toHaveCount(0);
-
-  const start = page.getByTestId("dca-form-start");
-  await expect(start).toHaveText("Create and fund vault");
-  await expect(start).toBeEnabled({ timeout: 60_000 });
-
-  // Spaces normalised, the non-breaking one after "≈" or "<" included.
-  const cost = ((await choice.textContent()) ?? "").replace(/\s+/g, " ");
-  expect(cost).toMatch(/to create, then .+ a buy \(/);
-  return { start, quote: await vaultFigures(page) };
-}
-
 // ── Sending outside the page ─────────────────────────────────────────────
 
 /**
@@ -445,13 +309,23 @@ export async function createVaultAs(owner: Account, plan: VaultPlan): Promise<He
 /**
  * Create and fund a v1 vault from `owner`'s key, on v1's factory, with v1's
  * seven-argument `createVault`: a vault made before v2 shipped, which the app
- * still shows, funds, triggers and closes, and Help run never offers.
+ * still shows, funds, triggers and closes.
  */
 export async function createV1VaultAs(owner: Account, plan: Omit<VaultPlan, "communityWindow" | "turnBuckets">): Promise<Hex> {
   const receipt = await sendAs(owner, { to: V1_FACTORY, data: encodeV1CreateVault(plan), value: vaultBudget(plan) });
   const created = vaultsCreatedBy(V1_FACTORY, receipt.logs).filter((event) => event.owner === owner.address);
   expect(created, "the vault v1's factory created").toHaveLength(1);
   return created[0]!.vault.toLowerCase() as Hex;
+}
+
+/**
+ * Make a vault's due buy from outside the page, as a keeper would. Sent by the
+ * owner's key because a fresh key is no proven holder, and the owner is who a
+ * community window never refuses.
+ */
+export async function buyOutsideThePage(owner: Account, vault: string): Promise<Receipt> {
+  const { release } = await vaultOnChain(vault);
+  return sendAs(owner, { to: vault as Hex, data: encodeTrigger({ release, owner: owner.address }) });
 }
 
 // ── Leaving nothing behind ───────────────────────────────────────────────

@@ -24,16 +24,11 @@ body:
     attributes:
       label: Where
       options:
-        - Welcome, new aeon
-        - Buy SPX (one-time)
-        - Buy SPX (recurring, confirm each buy)
-        - Set and forget (vault)
-        - Tips
-        - Your SPX
-        - Markets
-        - Collective DCA / Help run the network
-        - Settings
-        - The disclaimer or first screen
+        - The disclaimer
+        - Connecting a wallet, or getting ETH
+        - Setting up an auto-buy
+        - The auto-buy's card (next buy, past buys)
+        - Buy now, Add money, or Stop and refund
         - Somewhere else
     validations:
       required: true

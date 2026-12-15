@@ -27,16 +27,11 @@ import {
   PROOF_LAPSE_WARNING_SECONDS,
   PROOF_TTL,
   PROVE_GAS_CAP,
-  PastedProofError,
   ProofUnavailableError,
   buildHolderProof,
-  checkPastedProof,
   decodeRegistryEvent,
   describeRegistryError,
   encodeProve,
-  holderReasonText,
-  parsePastedProof,
-  proofRequests,
   proveCall,
   proveGasLimit,
   provenBy,
@@ -343,103 +338,6 @@ describe("buildHolderProof", () => {
   });
 });
 
-describe("a proof pasted from another service", () => {
-  const BLOCK = 25_999_900n;
-
-  it("is asked for with the exact requests to run elsewhere: the block, and SPX's proof of the holder's slot at it", () => {
-    expect(proofRequests(HOLDER, BLOCK)).toEqual([
-      {
-        method: "eth_getBlockByNumber",
-        params: ["0x18cba1c", false],
-        body: '{"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":["0x18cba1c",false]}',
-      },
-      {
-        method: "eth_getProof",
-        params: [SPX_TOKEN, [holder25999900.storageKey], "0x18cba1c"],
-        body: `{"jsonrpc":"2.0","id":2,"method":"eth_getProof","params":["${SPX_TOKEN}",["${holder25999900.storageKey}"],"0x18cba1c"]}`,
-      },
-    ]);
-  });
-
-  const response = (id: number, result: unknown) => JSON.stringify({ jsonrpc: "2.0", id, result });
-  const pastedText = `${response(1, block25999900)}\n${response(2, proofAnswer(holder25999900))}`;
-
-  it("reads the two answers as they were pasted: one after the other, in a batch, either order, or bare results", () => {
-    const parsed = parsePastedProof(pastedText, HOLDER);
-    expect(parsed.holder).toBe(HOLDER);
-    expect(parsed.block.hash).toBe(holder25999900.blockHash);
-    expect(parsed.proof.storageProof[0]!.key).toBe(holder25999900.storageKey);
-    const batch = `[${response(2, proofAnswer(holder25999900))}, ${response(1, block25999900)}]`;
-    expect(parsePastedProof(batch, HOLDER)).toEqual(parsed);
-    const bare = `  ${JSON.stringify(proofAnswer(holder25999900))}\n\n${JSON.stringify(block25999900)}  `;
-    expect(parsePastedProof(bare, HOLDER)).toEqual(parsed);
-  });
-
-  it("says what is wrong with pasted text that isn't the two answers", () => {
-    const refuses = (text: string, words: RegExp) => {
-      expect(() => parsePastedProof(text, HOLDER)).toThrow(PastedProofError);
-      expect(() => parsePastedProof(text, HOLDER)).toThrow(words);
-    };
-    refuses("", /isn't JSON/);
-    refuses("curl: (6) Could not resolve host", /isn't JSON/);
-    refuses(`${response(1, block25999900)} trailing words`, /isn't JSON/);
-    refuses(response(1, block25999900), /no proof/);
-    refuses(response(2, proofAnswer(holder25999900)), /no block/);
-    refuses(`${pastedText}${response(3, block25999900)}`, /more than one block/);
-    refuses(`${pastedText}${JSON.stringify({ jsonrpc: "2.0", id: 4, error: { code: -32000, message: "missing trie node" } })}`, /is an error/);
-  });
-
-  it("is checked against the person's own service before it is offered: the same block, recent enough, and enough SPX", async () => {
-    const pasted = parsePastedProof(pastedText, HOLDER);
-    const own = holderService();
-    const proof = await checkPastedProof(own.rpc, pasted);
-    expect(proof).toEqual(await buildHolderProof(holderService().rpc, HOLDER));
-    // Only the head and the block's hash were asked of the person's own service: never the proof.
-    expect(own.asked.map((a) => a.method)).toEqual(["eth_blockNumber", "eth_getBlockByNumber"]);
-  });
-
-  it("takes a pasted block of a hard fork this build doesn't know, when the field its answer names makes it hash", async () => {
-    const { block, header } = afterNewFork();
-    const pasted = parsePastedProof(`${response(1, block)}\n${response(2, proofAnswer(holder25999900))}`, HOLDER);
-    const own = holderService({ blocks: { [hex(BLOCK)]: block } });
-    expect((await checkPastedProof(own.rpc, pasted)).header).toBe(header);
-  });
-
-  it("refuses a pasted block the person's own service has another hash for, or none", async () => {
-    const pasted = parsePastedProof(pastedText, HOLDER);
-    const elsewhere = service({ blocks: { [hex(BLOCK)]: { ...block25999900, hash: `0x${"11".repeat(32)}` } } });
-    await expect(checkPastedProof(elsewhere.rpc, pasted)).rejects.toThrow(/isn't the block 25999900 your network service has/);
-    await expect(checkPastedProof(service({ blocks: {} }).rpc, pasted)).rejects.toThrow(/has no block 25999900/);
-  });
-
-  it("refuses a pasted block too old for the registry to check, or newer than the person's own service knows", async () => {
-    const pasted = parsePastedProof(pastedText, HOLDER);
-    const at = (head: bigint) => holderService({ head }).rpc;
-    // Landing at the earliest in the next block: 8,191 back from it is the oldest the registry checks.
-    await expect(checkPastedProof(at(BLOCK + PROOF_HISTORY_BLOCKS - 1n), pasted)).resolves.toMatchObject({ blockNumber: BLOCK });
-    await expect(checkPastedProof(at(BLOCK + PROOF_HISTORY_BLOCKS), pasted)).rejects.toThrow(/too old: the registry can check only the last 8191 blocks/);
-    await expect(checkPastedProof(at(BLOCK), pasted)).resolves.toMatchObject({ blockNumber: BLOCK });
-    await expect(checkPastedProof(at(BLOCK - 1n), pasted)).rejects.toThrow(/newer than your network service's newest/);
-  });
-
-  it("refuses a pasted block that doesn't hash to its own hash, and a proof that doesn't match it, before asking anything", async () => {
-    const pasted = parsePastedProof(pastedText, HOLDER);
-    const own = holderService();
-    await expect(checkPastedProof(own.rpc, { ...pasted, block: { ...pasted.block, timestamp: "0x1" } })).rejects.toThrow(/doesn't hash to the hash it states/);
-    expect(own.asked).toEqual([]);
-    const wrong = parsePastedProof(`${response(1, block25999900)}${response(2, proofAnswer(holder26000000))}`, HOLDER);
-    await expect(checkPastedProof(own.rpc, wrong)).rejects.toThrow(PastedProofError);
-    await expect(checkPastedProof(own.rpc, { ...pasted, holder: (short26000000 as Recorded).holder as Address })).rejects.toThrow(/another slot/);
-  });
-
-  it("refuses a pasted holding below 690 SPX with what it held", async () => {
-    const recorded = below25999000 as Recorded;
-    const pasted = parsePastedProof(`${response(1, blockOf(recorded))}${response(2, proofAnswer(recorded))}`, recorded.holder as Address);
-    const own = service({ blocks: { [hex(recorded.blockNumber)]: blockOf(recorded) } });
-    await expect(checkPastedProof(own.rpc, pasted)).rejects.toThrow(HoldingBelowMinimumError);
-  });
-});
-
 describe("readHolderStatus", () => {
   const NOW = 1_790_000_000n;
   const BLOCK_NUMBER = 26_000_100n;
@@ -511,7 +409,6 @@ describe("readHolderStatus", () => {
     const after = chain({ ...eligibleHolder, validUntil: NOW - 1n, eligible: false });
     const lapsed = await readHolderStatus(after.rpc, HOLDER, { reader: after.reader });
     expect(lapsed).toMatchObject({ proofValid: false, lapsesSoon: false, reason: "lapsed" });
-    expect(holderReasonText(lapsed)).toBe("Its proof lapsed on 2026-09-21; prove it again.");
   });
 
   it("warns from five days before a proof lapses, and not a second sooner", async () => {
@@ -528,7 +425,6 @@ describe("readHolderStatus", () => {
     const contract = chain({ ...eligibleHolder, eligible: false, code: "0x6080604052" });
     const status = await readHolderStatus(contract.rpc, HOLDER, { reader: contract.reader });
     expect(status).toMatchObject({ isAccount: false, eligible: false, proofValid: true, shortfall: 0n, reason: "contract" });
-    expect(holderReasonText(status)).toBe("Only an ordinary account can be paid as a community keeper; this address is a contract.");
     // An EIP-7702 delegation designator: 0xef0100 and an address, 23 bytes, is still an account.
     const delegated = chain({ ...eligibleHolder, code: `0xef0100${"12".repeat(20)}` });
     expect(await readHolderStatus(delegated.rpc, HOLDER, { reader: delegated.reader })).toMatchObject({ isAccount: true, reason: null });
@@ -543,31 +439,26 @@ describe("readHolderStatus", () => {
       const contract = chain({ validUntil, eligible: false, balance: 13_000_000n * 10n ** 8n, code: "0x6080604052" });
       const status = await readHolderStatus(contract.rpc, HOLDER, { reader: contract.reader });
       expect(status, String(validUntil)).toMatchObject({ isAccount: false, proofValid: false, reason: "contract" });
-      expect(holderReasonText(status)).toBe("Only an ordinary account can be paid as a community keeper; this address is a contract.");
     }
     // Whether it is one unknown, nothing a proof could fix is said either: the panel offers no proof on a guess.
     const unknownCode = chain({ validUntil: 0n, eligible: false, balance: 0n, code: undefined });
     const unknown = await readHolderStatus(unknownCode.rpc, HOLDER, { reader: unknownCode.reader });
     expect(unknown).toMatchObject({ isAccount: null, validUntil: 0n, reason: null });
-    expect(holderReasonText(unknown)).toBeNull();
   });
 
   it("says how far a holder is short of 690 SPX, and that an address that never proved hasn't", async () => {
     const short = chain({ ...eligibleHolder, eligible: false, balance: 59_880_169_405n });
     const status = await readHolderStatus(short.rpc, HOLDER, { reader: short.reader });
     expect(status).toMatchObject({ shortfall: MIN_SPX - 59_880_169_405n, reason: "below-minimum" });
-    expect(holderReasonText(status)).toBe("It holds 598 of the 690 SPX it needs now.");
     const never = chain({ ...eligibleHolder, validUntil: 0n, eligible: false });
     const unproven = await readHolderStatus(never.rpc, HOLDER, { reader: never.reader });
     expect(unproven).toMatchObject({ validUntil: 0n, proofValid: false, reason: "not-proven" });
-    expect(holderReasonText(unproven)).toBe("This address has never proven its SPX.");
   });
 
   it("reads a figure it can't get as unknown, never zero or false", async () => {
     const blind = chain({ validUntil: NOW + DAY, eligible: undefined, balance: undefined, code: undefined });
     const status = await readHolderStatus(blind.rpc, HOLDER, { reader: blind.reader });
     expect(status).toMatchObject({ state: "read", eligible: null, balance: null, shortfall: null, isAccount: null, proofValid: true, reason: null });
-    expect(holderReasonText(status)).toBeNull();
     const noProofFigure = chain({ ...eligibleHolder, validUntil: undefined });
     expect(await readHolderStatus(noProofFigure.rpc, HOLDER, { reader: noProofFigure.reader })).toMatchObject({
       validUntil: null,

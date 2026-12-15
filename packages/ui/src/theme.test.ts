@@ -227,84 +227,35 @@ describe("theme.css tokens", () => {
     expect(CSS).not.toMatch(/prefers-color-scheme/);
   });
 
-  it("paints the halftone as the page background, and keeps the pinned chrome below the dialog", () => {
+  it("paints the halftone as the page background, and keeps the page below the dialog", () => {
     // As a background it cannot cover text or take a click; nothing is laid
     // over the page any more.
     expect(declared("body", "background-image")).toBe("var(--halftone)");
     expect(resolve("var(--halftone)", "neon")).toMatch(/^radial-gradient\(circle, rgba\(10, 10, 10, 0\.07\)/);
     expect(CSS).not.toMatch(/body::(before|after)/);
     const dialog = Number(declared(".spdex-modal__backdrop", "z-index"));
-    for (const pinned of [
-      ".spdex-dock",
-      ".spdex-widget",
-      ".spdex-footer .spdex-keyhints",
-    ]) {
-      expect(Number(declared(pinned, "z-index")), pinned).toBeLessThan(dialog);
-    }
-    expect(Number(declared(".spdex-term__tip", "z-index"))).toBeLessThan(dialog);
-    // The line drawing sits in flow at the end of the page, under the footer:
-    // not fixed behind the page, where its labels ran through the footer and
-    // the tiles. The stickers lie under the centre column.
-    const linkmapPlacement = RULES.filter((r) => r.selectors.includes(".spdex-linkmap")).flatMap((r) =>
-      r.declarations.filter(([p]) => p === "position" || p === "z-index"),
-    );
-    expect(linkmapPlacement).toEqual([]);
-    expect(Number(declared(".spdex-stickers", "z-index"))).toBeLessThan(Number(declared(".spdex-shell__centre", "z-index")));
+    expect(Number(declared(".spdex-shell__centre", "z-index"))).toBeLessThan(dialog);
   });
 
-  it("fixes the backdrop's picture behind the page from 85em, and lays the same under what the stickers scroll beneath", () => {
+  it("fixes the backdrop's picture behind the page from 85em", () => {
     // Hidden by default (phones and the one-column layout, where the app never
     // names the picture either: apps/web/src/backdrop.css); where there are
-    // three columns, fixed behind everything, under the stickers, which lie
-    // under the centre column.
+    // room beside the column, fixed behind everything.
     expect(CSS).toMatch(/(^|\n)\.spdex-bgart \{ display: none; \}/);
     expect(CSS).toMatch(/@media \(min-width: 85em\) \{\s*\.spdex-bgart \{[^}]*display: block;[^}]*position: fixed;[^}]*inset: 0;[^}]*z-index: -1;/);
     expect(declared(".spdex-bgart", "position")).toBe("fixed");
     expect(Number(declared(".spdex-bgart", "z-index"))).toBe(-1);
-    expect(Number(declared(".spdex-bgart", "z-index"))).toBeLessThan(Number(declared(".spdex-stickers", "z-index")));
     // The picture is the app's, named by one property; the paper's halftone
     // lies over it, and until it loads (or with none) the layer is the paper.
     expect(declared(".spdex-bgart", "background-color")).toBe("var(--paper)");
     expect(declared(".spdex-bgart", "background-image")).toBe("var(--halftone), var(--bgart-image, none)");
     expect(declared(".spdex-bgart", "background-size")).toBe("13px 13px, var(--bgart-size, cover)");
     expect(declared(".spdex-bgart", "background-position")).toBe("0 0, var(--bgart-position, center bottom)");
-    // The sticky masthead and the gap above the pinned widget hide the
-    // stickers scrolling under them with the same backdrop, fixed to the
-    // window as the layer is, never a paper box or band over the picture.
-    for (const piece of [".spdex-shell__head", ".spdex-widget::before"]) {
-      for (const property of ["background-color", "background-image", "background-size", "background-position", "background-repeat"]) {
-        expect(declared(piece, property), `${piece} ${property}`).toBe(declared(".spdex-bgart", property));
-      }
-      expect(declared(piece, "background-attachment"), piece).toBe("fixed");
-    }
-    const paperShadows = RULES.filter((r) => r.selectors.includes(".spdex-widget")).flatMap((r) =>
-      r.declarations.filter(([p, v]) => p === "box-shadow" && v.includes("var(--paper)")),
-    );
-    expect(paperShadows).toEqual([]);
     // Still, and quiet: nothing on it moves.
     const moving = RULES.filter((r) => r.selectors.some((s) => s.includes("spdex-bgart"))).flatMap((r) =>
       r.declarations.filter(([p]) => p.startsWith("animation") || p.startsWith("transition")),
     );
     expect(moving).toEqual([]);
-  });
-
-  it("leaves the picture's banner and coin to the rails: stickers on each rail's right-hand side, no link map over it", () => {
-    // The banner's print sits at the window's left edge and the crystal's
-    // coin just right of the centre column (apps/web/src/backdrop.css), so a
-    // sticker keeps to its rail's right-hand side, a little in so a rotated
-    // corner stays inside the rail's clip, and is only turned, never slid.
-    expect(declared(".spdex-sticker", "right")).toBe("12px");
-    for (const id of ["no-chart", "tape", "keys", "stamp", "receipt"]) {
-      const base = RULES.find((r) => r.selectors.length === 1 && r.selectors[0] === `.spdex-sticker--${id}` && r.declarations.some(([p]) => p === "top"));
-      const transform = base?.declarations.find(([p]) => p === "transform")?.[1];
-      expect(transform, id).toMatch(/^rotate\(-?\d+deg\)$/);
-    }
-    // The line map under the footer goes where the picture shows; its line
-    // art would lie across the picture's.
-    expect(CSS).toMatch(/@media \(min-width: 85em\) \{\s*@supports not \(-webkit-touch-callout: none\) \{\s*\.spdex-linkmap \{ display: none; \}\s*\}\s*\}/);
-    // PASTEL's pale pink stamp prints on a white ground of its own; NEON's is bare ink.
-    expect(declared(".spdex-art__stamp-ground", "fill")).toBe("none");
-    expect(declared(':root[data-theme="pastel"] .spdex-art__stamp-ground', "fill")).toBe("var(--surface)");
   });
 
   it("gives a danger banner a near-black outline, with the magenta as a shadow", () => {
@@ -342,16 +293,9 @@ const TEXT_PAIRS: { what: string; fg: string; bg: string }[] = [
   { what: "ok banner title", fg: ".spdex-banner__title", bg: ".spdex-banner--ok .spdex-banner__title" },
   { what: "warn banner title", fg: ".spdex-banner__title", bg: ".spdex-banner--warn .spdex-banner__title" },
   { what: "danger banner title", fg: ".spdex-banner--danger .spdex-banner__title", bg: ".spdex-banner--danger .spdex-banner__title" },
-  { what: "route share badge", fg: ".spdex-leg__share", bg: ".spdex-leg__share" },
-  { what: "raw plan", fg: ".spdex-code", bg: ".spdex-code" },
-  { what: "config diff path", fg: "--text", bg: ".spdex-diff__path" },
   { what: "masthead", fg: ".spdex-masthead__title", bg: ".spdex-masthead__title" },
   { what: "dialog title", fg: ".spdex-modal__title", bg: ".spdex-modal__head" },
   { what: "dialog close, hovered", fg: ".spdex-modal__close:hover", bg: ".spdex-modal__close:hover" },
-  { what: "MODE label", fg: ".spdex-mode__label", bg: ".spdex-mode" },
-  { what: "MODE option, unselected", fg: ".spdex-mode__opt", bg: ".spdex-mode__opt" },
-  { what: "MODE option, selected", fg: '.spdex-mode__opt[aria-pressed="true"]', bg: '.spdex-mode__opt[aria-pressed="true"]' },
-  { what: "term tip", fg: ".spdex-term__tip", bg: ".spdex-term__tip" },
   { what: "running pill", fg: ".spdex-pill", bg: ".spdex-pill--running" },
   { what: "paused pill", fg: ".spdex-pill", bg: ".spdex-pill--paused" },
   { what: "done pill", fg: ".spdex-pill--done", bg: ".spdex-pill--done" },
@@ -360,50 +304,13 @@ const TEXT_PAIRS: { what: string; fg: string; bg: string }[] = [
   { what: "stat label", fg: ".spdex-stat__label", bg: "--surface" },
   { what: "unknown stat", fg: ".spdex-stat__value--unknown", bg: "--surface" },
   { what: "progress count", fg: "--text", bg: "--surface" },
-  { what: "choice title, chosen", fg: ".spdex-choice__title", bg: ".spdex-choice--checked" },
-  { what: "choice description, chosen", fg: ".spdex-choice__description", bg: ".spdex-choice--checked" },
-  { what: "choice cost, chosen", fg: ".spdex-choice__cost", bg: ".spdex-choice--checked" },
-  { what: "choice cost", fg: ".spdex-choice__cost", bg: ".spdex-choice" },
   { what: "disclosure summary", fg: ".spdex-disclosure__summary", bg: ".spdex-disclosure" },
   { what: "disclosure summary, hovered", fg: ".spdex-disclosure__summary", bg: ".spdex-disclosure__summary:hover" },
-  { what: "status widget link, hovered", fg: ".spdex-widget__link", bg: ".spdex-widget__link:hover" },
-  { what: "status widget BUY DUE", fg: ".spdex-widget__link", bg: ".spdex-widget__link--due" },
-  { what: "status widget title, online", fg: ".spdex-widget__title", bg: ".spdex-widget__title" },
-  { what: "status widget title, no service", fg: ".spdex-widget__title", bg: '.spdex-widget[data-state="none"] .spdex-widget__title' },
-  { what: "status widget title, slow", fg: ".spdex-widget__title", bg: '.spdex-widget[data-state="slow"] .spdex-widget__title' },
-  { what: "status widget title, offline", fg: ".spdex-widget__title", bg: '.spdex-widget[data-state="offline"] .spdex-widget__title' },
-  { what: "status widget label", fg: ".spdex-widget__label", bg: ".spdex-widget" },
-  { what: "status widget value", fg: ".spdex-widget__value", bg: ".spdex-widget" },
-  { what: "status widget button, hovered", fg: ".spdex-widget__action", bg: ".spdex-widget__action:hover" },
-  { what: "status widget button, on", fg: ".spdex-widget__action", bg: '.spdex-widget__action[aria-pressed="true"]' },
-  { what: "read-now button, hovered", fg: ".spdex-widget__refresh", bg: ".spdex-widget__refresh:hover" },
-  { what: "Aa DISPLAY", fg: ".spdex-masthead__display", bg: ".spdex-masthead__display" },
-  { what: "Aa DISPLAY, open", fg: '.spdex-masthead__display[aria-expanded="true"]', bg: '.spdex-masthead__display[aria-expanded="true"]' },
-  { what: "COMMUNITY PROJECT", fg: ".spdex-masthead__community", bg: "--paper" },
   { what: "tagline", fg: ".spdex-masthead__tagline", bg: "--paper" },
   { what: "footer", fg: ".spdex-footer", bg: "--paper" },
   { what: "footer link, hovered", fg: ".spdex-footer__link", bg: ".spdex-footer__link:hover" },
-  { what: "skip link", fg: ".spdex-skip__link", bg: ".spdex-skip__link" },
-  { what: "disclaimer chip", fg: ".spdex-gate__chip", bg: "--surface" },
   { what: "disclaimer text", fg: ".spdex-gate__text", bg: ".spdex-gate__text" },
   { what: "disclaimer hint", fg: ".spdex-gate__hint", bg: "--surface" },
-  { what: "settings label", fg: ".spdex-settings__label", bg: "--surface" },
-  { what: "verdict tag, checked", fg: ".spdex-guard-level", bg: ".spdex-banner--ok .spdex-banner__title" },
-  { what: "verdict tag, not checked", fg: ".spdex-guard-level", bg: ".spdex-banner--warn .spdex-banner__title" },
-  { what: "verdict tag, blocked", fg: ".spdex-guard-level", bg: ".spdex-banner--danger .spdex-banner__title" },
-  { what: "Guard code", fg: ".spdex-code-tag", bg: "--surface" },
-  { what: "summary aside", fg: ".spdex-summary__aside", bg: ".spdex-summary" },
-  { what: "tile header", fg: ".spdex-tile__head", bg: ".spdex-tile__head" },
-  { what: "tile header, hovered", fg: ".spdex-tile__head", bg: ".spdex-tile__head:hover" },
-  { what: "tile summary", fg: ".spdex-tile__summary", bg: ".spdex-tile__head" },
-  { what: "tile header, open", fg: '.spdex-tile[data-open="true"] > .spdex-tile__head', bg: '.spdex-tile[data-open="true"] > .spdex-tile__head' },
-  { what: "tile summary, open", fg: '.spdex-tile[data-open="true"] > .spdex-tile__head .spdex-tile__summary', bg: '.spdex-tile[data-open="true"] > .spdex-tile__head' },
-  { what: "tile header, focused", fg: ".spdex-tile__head:has(.spdex-tile__button:focus-visible)", bg: ".spdex-tile__head:has(.spdex-tile__button:focus-visible)" },
-  { what: "tile summary, focused", fg: ".spdex-tile__head:has(.spdex-tile__button:focus-visible) .spdex-tile__summary", bg: ".spdex-tile__head:has(.spdex-tile__button:focus-visible)" },
-  { what: "key hint", fg: ".spdex-keyhints__chip > kbd", bg: ".spdex-keyhints__chip > kbd" },
-  { what: "back chip", fg: ".spdex-goto-back", bg: ".spdex-goto-back" },
-  { what: "back chip, hovered", fg: ".spdex-goto-back", bg: ".spdex-goto-back:hover" },
-  { what: "place link, hovered", fg: ".spdex-goto", bg: ".spdex-goto:hover" },
 ];
 
 describe("text contrast, WCAG AA (4.5:1)", () => {
@@ -468,7 +375,7 @@ describe("display preferences", () => {
     const lines = RULES.flatMap((r) =>
       r.declarations.filter(([p, v]) => /^(border|outline)/.test(p) && v.includes("rgba(var(--ink-rgb)")),
     );
-    expect(lines.length).toBeGreaterThan(10);
+    expect(lines.length).toBeGreaterThan(0);
     for (const [property, value] of lines) {
       expect(`${property}: ${value}`).toMatch(/rgba\(var\(--ink-rgb\), calc\([\d.]+ \+ var\(--hairline-boost\)\)\)/);
     }
@@ -476,7 +383,7 @@ describe("display preferences", () => {
 
   it("stops every animation and transition under the in-page LESS setting as well as the system's", () => {
     const blocks = [...CSS.matchAll(/@media \(prefers-reduced-motion: no-preference\) \{([\s\S]*?)\n\}/g)];
-    expect(blocks.length).toBeGreaterThan(5);
+    expect(blocks.length).toBeGreaterThan(0);
     for (const [, body] of blocks) {
       for (const rule of parseRules(body!)) {
         for (const selector of rule.selectors) expect(selector).toMatch(/^:root:not\(\[data-motion="reduce"\]\) /);
@@ -491,14 +398,6 @@ describe("display preferences", () => {
         .map(([p, v]) => `${r.selectors.join(", ")} { ${p}: ${v} }`),
     );
     expect(moving).toEqual([]);
-    // The still ticker applies under the setting too.
-    expect(declared(':root[data-motion="reduce"] .spdex-ticker__seg[aria-hidden="true"]', "display")).toBe("none");
-  });
-
-  it("keeps a closed tile's until-found body out of the display: none rule", () => {
-    expect(declared('[hidden]:not([hidden="until-found" i])', "display")).toBe("none !important");
-    expect(CSS).not.toMatch(/^\s*\[hidden\]\s*\{/m);
-    for (const property of ["padding", "border", "margin"]) expect(declared(".spdex-tile__body", property)).toBe("0");
   });
 
   it("hides decoration under more contrast, forced colours and print", () => {
@@ -515,7 +414,5 @@ describe("the wordmark", () => {
   it("keeps spDEX's own case: the stylesheet never capitalises the masthead or the footer's label", () => {
     expect(declared(".spdex-masthead__title", "text-transform")).toBe("none");
     expect(declared(".spdex-footer__rule", "text-transform")).toBe("none");
-    // And inside a capitalised label, through Brand.
-    expect(declared(".spdex-brand", "text-transform")).toBe("none");
   });
 });

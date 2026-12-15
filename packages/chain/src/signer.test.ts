@@ -20,7 +20,6 @@ import {
   DEFAULT_GAS_HEADROOM_BPS,
   FeeCeilingError,
   addressOfKey,
-  estimateBuyGas,
   generateSpendingKey,
   maxCostOf,
   maxFeeOf,
@@ -36,7 +35,6 @@ const EIP155_KEY: Hex = "0x46464646464646464646464646464646464646464646464646464
 const EIP155_ADDRESS: Address = "0x9d8a62f656a8d1615c1294fd71e9cfb3e4855a4f";
 
 const WALLET: Address = "0x5d3ec0de0000000000000000000000000000beef";
-const OWNER: Address = "0x2222222222222222222222222222222222222222";
 const ROUTER: Address = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
 const CHAIN_ID = 690069;
 
@@ -410,19 +408,6 @@ describe("signPrepared", () => {
     await expect(signPrepared(EIP155_KEY, { ...typed, nonce: -1 })).rejects.toThrow(/nonce/);
     await expect(signPrepared(EIP155_KEY, { ...typed, chainId: 1.5 })).rejects.toThrow(/chain id/);
     await expect(signPrepared(`0x${"0".repeat(64)}`, typed)).rejects.toThrow(/not a private key/);
-  });
-});
-
-describe("estimateBuyGas", () => {
-  it("budgets a token sale its approval on top of a native buy's swap", () => {
-    // The figures and their measurements are in the doc comment; the
-    // integration suite holds real buys under them on the fork. What is pinned
-    // here is the relation: the difference covers the dearest approval
-    // measured (USDC's, estimated at 55,949) with 20% headroom, rounded up.
-    expect(estimateBuyGas("native")).toBe(350_000n);
-    expect(estimateBuyGas("token")).toBe(420_000n);
-    expect(estimateBuyGas("token") - estimateBuyGas("native")).toBeGreaterThanOrEqual(67_139n);
-    expect(() => estimateBuyGas("bridge" as never)).toThrow(/no gas budget/);
   });
 });
 

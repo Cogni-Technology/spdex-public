@@ -214,9 +214,8 @@ export function deadlineOf(terms: Clock, window: BuyWindow, policy: KeeperPolicy
 // fee may be paid only to the vault's owner or to an address the SPX holder
 // registry finds eligible; from the window's end, to anyone (docs/DESIGN.md,
 // "How a buy works"). These are the vault's own arithmetic (`_dueSince` and
-// `status()` in contracts/SpdexDcaVault.sol), to the second, so the keeper, the
-// app's Help run the network and Collective DCA all judge a window exactly as
-// the vault will. `test/forge/Window.t.sol` pins the contract's edges; the unit
+// `status()` in contracts/SpdexDcaVault.sol), to the second, so the
+// keeper judges a window exactly as the vault will. `test/forge/Window.t.sol` pins the contract's edges; the unit
 // tests here pin the same edges against these.
 //
 // "Window" alone keeps its meaning in this file — the buy slot a buy is made in
@@ -409,8 +408,7 @@ export interface BatchCandidate {
   subsidised24h: bigint;
   /**
    * The release whose factory made it, for the fee spDEX proposed for its
-   * size when it was made (`v1BuyFee` for v1); absent, this build's. Help run
-   * the network serves v2 alone and leaves it out.
+   * size when it was made (`v1BuyFee` for v1); absent, this build's.
    */
   release?: VaultRelease;
 }
@@ -467,8 +465,7 @@ const buyGas = (c: { firstBuy: boolean; release?: VaultRelease }): bigint =>
 
 /**
  * A batch's gas by the constants alone: its fixed gas and each buy's, by its
- * release (`BatchSelection.modelGas`). The app prices "Help run the network"
- * with it before a test-run has measured the batch.
+ * release (`BatchSelection.modelGas`).
  */
 export function modelBatchGas(vaults: readonly { firstBuy: boolean; release?: VaultRelease }[]): bigint {
   return vaults.reduce((sum, c) => sum + buyGas(c), BATCH_FIXED_GAS);

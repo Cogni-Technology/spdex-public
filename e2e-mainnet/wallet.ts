@@ -2,37 +2,24 @@
  * The agent wallets, and the one way anything they sign leaves.
  *
  * The page gets the repo's headless wallet (packages/testing/src/wallet.ts),
- * and every request it makes of the endpoint is intercepted, as e2e/vaults.ts
- * does on the fork: `eth_sendTransaction` is priced, checked, signed here with
- * the agent's key and sent raw; `eth_signTransaction` (private sending) is
- * checked and signed exactly as asked; and a raw transaction the page posts,
- * to the endpoint or to its relay, goes out only if it is one signed and
- * checked here. Typed data is refused outright (4200), so a tip never asks for
- * a Permit2 signature: the app falls back to plain transfers.
+ * whose `eth_sendTransaction` is intercepted on its way to the endpoint,
+ * priced, checked, signed here with the agent's key and sent raw. Any other
+ * request to sign or send is refused. The app itself reads over its own
+ * connection, as it does for anyone.
  *
  * Checked means three things, before the key is used:
  *
- * 1. **Where it goes.** A Uniswap router (from the owner agent only), v2's
- *    factory, a vault a factory of any release vouches for (`isVault`) and
- *    an agent owns (triggered only to pay an agent), the batcher (bound to no
- *    factory, so the check of what it may trigger is here) with only this
- *    run's own vaults, an agent as `rewardTo` and the least gas a vault is
- *    given (`MIN_EXECUTE_GAS`, what the app and the keeper send), the SPX holder
- *    registry with a proof of the holder agent that would move its
- *    `validUntil`, an agent wallet, WETH for an approval to a router, a
- *    transfer to an agent, or a wrap, and SPX only for the owner agent's
- *    approval of a router for the SPX it holds, before `1-swap` sells what it
- *    bought. No SPX leaves an agent any other way (decision 33). Anything
- *    else is refused: a build that tried to send elsewhere fails the run
- *    instead.
+ * 1. **Where it goes.** The latest factory; a vault a factory of any release
+ *    vouches for (`isVault`) and an agent owns, triggered only to pay an
+ *    agent; and the SPX holder registry, with a proof of the holder agent that
+ *    would move its `validUntil`. Anything else is refused, SPX included: no
+ *    SPX leaves an agent (decision 33).
  * 2. **What it bids.** At most twice `SPDEX_SMOKE_MAX_BASE_FEE_GWEI` plus the
  *    tip per gas, so nothing is signed while gas is dear. A page's send is
  *    signed at the fees the page suggested, as a wallet's "site suggested"
- *    setting does, and a private one at the price the page asked: both are the
- *    app's own choice, and what is being tested. What the harness prices
- *    itself bids at least `SPDEX_SMOKE_TIP_GWEI`, because an endpoint's
- *    `eth_maxPriorityFeePerGas` may say 1 wei (Alchemy's does), and a
- *    transaction bidding that may wait for a long time.
+ *    setting does: the app's own choice, and what is being tested. What the
+ *    harness prices itself bids at least `SPDEX_SMOKE_TIP_GWEI`, because an
+ *    endpoint's `eth_maxPriorityFeePerGas` may say 1 wei.
  * 3. **The budget** (budget.ts): its value and its gas limit at that price must
  *    fit the run's and the day's limits.
  */
@@ -43,14 +30,11 @@ import {
   parseHeaderRlp,
   prepareTransaction,
   signPrepared,
-  transactionHash,
   type PreparedTransaction,
 } from "../packages/chain/src/index.js";
 import { headlessWalletScript } from "../packages/testing/src/wallet.js";
 import {
-  BATCHER_LIMITS,
   PROOF_TTL,
-  encodeExecuteBatch,
   encodeProve,
   readVault,
   readVaultCount,
@@ -59,14 +43,9 @@ import {
 } from "../packages/vault/src/index.js";
 import { reserve, runRecord, settle } from "./budget.js";
 import {
-  BATCHER,
   FACTORIES,
   FACTORY,
-  PERMIT2,
   REGISTRY,
-  ROUTERS,
-  SPX,
-  WETH,
   feeOf,
   hasCode,
   headBlock,
@@ -75,7 +54,6 @@ import {
   receiptOf,
   rpc,
   settings,
-  tokenBalance,
   validUntilOf,
   vaultFactoryOf,
   type Receipt,
@@ -124,25 +102,23 @@ export async function requireHolderEligible(): Promise<void> {
   if (status.eligible === true && status.validUntil !== null && status.chainTime !== null && status.validUntil >= status.chainTime + 3_600n) return;
   throw new Error(
     `the holder agent (${HOLDER} ${status.holder}) isn't a community keeper for the next hour ` +
-      `(eligible ${status.eligible}, validUntil ${status.validUntil}, SPX ${status.balance}): run 3-prove first (docs/MAINNET-SMOKE.md)`,
+      `(eligible ${status.eligible}, validUntil ${status.validUntil}, SPX ${status.balance}): run 2-keeper first (docs/MAINNET-SMOKE.md)`,
   );
 }
 
 /**
- * Every vault an agent owns on each release's factory list, from the index
- * `from` gives for that factory on (0 for one it doesn't name): each listed
- * vault kept when an agent is its `owner()`. Not a log search: a free plan
+ * Every vault an agent owns on each release's factory list. Not a log search: a free plan
  * refuses one over more than a few blocks (Alchemy's, ten), and a run spans
  * dozens. A factory with no code on this chain lists nothing. An owner that
  * can't be read throws, because a clean-up that skipped one could leave a
  * vault funded.
  */
-export async function agentVaults(from: Readonly<Record<string, string>> = {}): Promise<Hex[]> {
+export async function agentVaults(): Promise<Hex[]> {
   const listed: Hex[] = [];
   for (const factory of FACTORIES) {
     if (!(await hasCode(factory))) continue;
     const count = await readVaultCount(rpc, factory);
-    for (let offset = BigInt(from[factory] ?? "0"); offset < count; offset += 1_000n) {
+    for (let offset = 0n; offset < count; offset += 1_000n) {
       listed.push(...((await readVaultsPage(rpc, factory, offset, 1_000n)) as Hex[]).map((vault) => vault.toLowerCase() as Hex));
     }
   }
@@ -154,46 +130,14 @@ export async function agentVaults(from: Readonly<Record<string, string>> = {}): 
   return listed.filter((vault) => own.has(owners.get(vault)!.toLowerCase()));
 }
 
-/** Every vault an agent created since the run started: listed after where each factory's list stood then. */
-export const runVaults = (): Promise<Hex[]> => agentVaults(currentRun().startVaultCounts);
-
 // ── Where it goes ────────────────────────────────────────────────────────
 
 const SELECTOR = {
-  approve: "0x095ea7b3",
-  transfer: "0xa9059cbb",
-  transferFrom: "0x23b872dd",
-  deposit: "0xd0e30db0",
-  withdraw: "0x2e1a7d4d",
   /** v2's `execute(address rewardTo)`; v1's `execute()` is 0x61461954. */
   execute: "0x4b64e492",
   /** The registry's `prove(address holder, bytes header, bytes[] accountProof, bytes[] storageProof)`. */
   prove: "0x0c4ce46d",
 } as const;
-
-/**
- * `executeBatch(address[] vaults, address rewardTo, uint256 minRewards, uint256 gasPerVault)`'s
- * arguments, as the batcher (`BATCHER`, bound to no factory) takes them, or null for anything
- * else: v1's batcher's three-argument form included, which no run sends.
- */
-function readExecuteBatch(data: string): { vaults: Hex[]; rewardTo: Hex; minRewards: bigint; gasPerVault: bigint } | null {
-  try {
-    const body = data.slice(10);
-    const word = (i: number) => body.slice(i * 64, (i + 1) * 64);
-    const at = Number(BigInt(`0x${word(0)}`) / 32n);
-    const count = Number(BigInt(`0x${word(at)}`));
-    if (count > 1_000) return null;
-    const vaults = Array.from({ length: count }, (_, i) => `0x${word(at + 1 + i).slice(24)}` as Hex);
-    const rewardTo = `0x${word(1).slice(24)}` as Hex;
-    const minRewards = BigInt(`0x${word(2)}`);
-    const gasPerVault = BigInt(`0x${word(3)}`);
-    // Read back only if it encodes to exactly these bytes, for this batcher.
-    const again = encodeExecuteBatch(vaults, rewardTo, minRewards, { batcher: BATCHER, gasPerVault });
-    return again.toLowerCase() === data ? { vaults, rewardTo, minRewards, gasPerVault } : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * `prove(holder, header, accountProof, storageProof)`'s arguments, or null for
@@ -236,9 +180,7 @@ export function readProve(data: string): { holder: Hex; header: Hex; accountProo
 
 /**
  * Why a `prove` must not be sent, or null when it may: it must carry no
- * ether, prove the holder agent (or, on a fork run only, the real holder
- * global-setup.ts found for the rehearsal), and move that holder's
- * `validUntil`. The registry reverts `NotNewer` on a proof that would not, so
+ * ether, prove the holder agent, and move its `validUntil`. The registry reverts `NotNewer` on a proof that would not, so
  * `validUntil` is read first and such a proof is never signed: it could only
  * spend its network fee to change nothing.
  */
@@ -246,9 +188,7 @@ async function proveRefusal(call: { data: string; value: bigint }): Promise<stri
   if (call.value !== 0n) return "a call to the SPX holder registry that carries ether";
   const proof = readProve(call.data);
   if (proof === null) return "a call to the SPX holder registry that is not a prove";
-  const run = currentRun();
-  const rehearsal = run.mode === "fork" ? run.rehearsalHolder : null;
-  if (proof.holder !== holderAddress() && proof.holder !== rehearsal) return `a proof of ${proof.holder}, not of the holder agent`;
+  if (proof.holder !== holderAddress()) return `a proof of ${proof.holder}, not of the holder agent`;
   const header = parseHeaderRlp(proof.header);
   if (header === null) return "a proof whose block header can't be read";
   const proposed = header.timestamp + PROOF_TTL;
@@ -259,90 +199,19 @@ async function proveRefusal(call: { data: string; value: bigint }): Promise<stri
   return null;
 }
 
-/**
- * Why `call` could move SPX out of an agent, or null when it couldn't
- * (decision 33: the holder agent's SPX never moves, and SPX leaves an agent
- * only in `1-swap`'s sale of what the owner agent just bought).
- *
- * - The holder agent's SPX is sent to it once, by hand, by the wallets'
- *   owner, and stays: nothing from the holder agent goes to SPX at all (a
- *   transfer, an approval, a permit), to Permit2, or to a router (a swap
- *   could sell it).
- * - No agent calls SPX but for the one exception below: no transfer (to an
- *   agent or anyone), no `transferFrom`, no permit, and no other approval.
- * - Only the owner agent swaps. Its `1-swap` round trip buys a little SPX and
- *   sells exactly that back, approving a router first, so the one SPX call
- *   allowed is the owner agent's `approve` of a router for no more than the
- *   SPX it holds: the spec's own purchase, never the holder's, which no
- *   allowance of the owner agent's can reach. That sale is the only SPX that
- *   leaves an agent, and docs/MAINNET-SMOKE.md says so.
- */
-async function spxRefusal(call: { from: string; to: string; data: string }): Promise<string | null> {
-  const holder = holderAddress();
-  const owner = currentRun().agents.owner.address.toLowerCase();
-  const from = call.from.toLowerCase();
-  const to = call.to.toLowerCase();
-  const data = call.data.toLowerCase();
-  if (from === holder) {
-    if (to === SPX) return `a call to SPX from the holder agent (${data.slice(0, 10)}): its SPX never leaves it (decision 33)`;
-    if (to === PERMIT2) return "a call to Permit2 from the holder agent: a Permit2 approval could move its SPX (decision 33)";
-    if (ROUTERS.includes(to as Hex)) return "a swap from the holder agent: a swap could sell its SPX (decision 33)";
-  }
-  if (to === SPX) {
-    if (from !== owner || !data.startsWith(SELECTOR.approve)) {
-      return `an SPX call (${data.slice(0, 10)}) from an agent: SPX leaves an agent only in 1-swap's sale, after the owner agent's approval of a router (decision 33)`;
-    }
-    const spender = `0x${data.slice(34, 74)}`;
-    if (data.length !== 138 || !/^0x0{24}/.test(`0x${data.slice(10, 34)}`)) return "an SPX approval that isn't one spender and one amount";
-    if (!ROUTERS.includes(spender as Hex)) return `an SPX approval for ${spender}, not a router (decision 33)`;
-    const amount = BigInt(`0x${data.slice(74, 138)}`);
-    const held = await tokenBalance(SPX, owner);
-    if (amount > held) return `an SPX approval for ${amount} units, more than the ${held} the owner agent holds: it may sell only what it bought (decision 33)`;
-    return null;
-  }
-  if (ROUTERS.includes(to as Hex) && from !== owner) return "a swap from an agent other than the owner agent: only 1-swap swaps (decision 33)";
-  return null;
-}
-
 /** Why the agents must not send `call`, or null when it is one this suite makes. */
 export async function refusal(call: { from: string; to: string; data: string; value: bigint }): Promise<string | null> {
   const to = call.to.toLowerCase();
   const data = call.data.toLowerCase();
   const own = agentAddresses();
-  const spx = await spxRefusal(call);
-  if (spx !== null) return spx;
-  // The one SPX call spxRefusal lets through: the owner agent's approval of a router, for the SPX it holds.
-  if (to === SPX) return null;
-  if (ROUTERS.includes(to as Hex)) return null;
   if (to === FACTORY) return null;
   if (to === REGISTRY) return proveRefusal(call);
-  if (to === PERMIT2) return "a call to Permit2, which this suite never uses";
-  if (to === BATCHER) {
-    const batch = readExecuteBatch(data);
-    if (batch === null) return "a call to the batcher that is not an executeBatch";
-    if (!own.has(batch.rewardTo)) return `a batch that pays its fees to ${batch.rewardTo}, not an agent`;
-    if (batch.gasPerVault !== BATCHER_LIMITS.MIN_EXECUTE_GAS) {
-      return `a batch that gives each vault ${batch.gasPerVault} gas, not the ${BATCHER_LIMITS.MIN_EXECUTE_GAS} the app and the keeper send`;
-    }
-    const mine = new Set(await runVaults());
-    const others = batch.vaults.filter((vault) => !mine.has(vault));
-    return others.length === 0 ? null : `a batch that triggers vaults this run didn't create: ${others.join(", ")}`;
-  }
-  if (own.has(to)) return data === "0x" ? null : "a call, not a payment, to an agent wallet";
-  if (to === WETH) {
-    const selector = data.slice(0, 10);
-    const argument = `0x${data.slice(34, 74)}`;
-    if (selector === SELECTOR.approve) return ROUTERS.includes(argument as Hex) ? null : `an approval for ${argument}, not a router`;
-    if (selector === SELECTOR.transfer) return own.has(argument) ? null : `a transfer to ${argument}, not an agent`;
-    if (selector === SELECTOR.deposit || selector === SELECTOR.withdraw) return null;
-    return `a token call this suite doesn't make (${selector})`;
-  }
   const factory = await vaultFactoryOf(to);
   if (factory !== null) {
     // Funding, triggering or closing: only a vault an agent owns.
     const state = await readVault(rpc, to as Hex, { factory });
     if (state === null || !own.has(state.owner.toLowerCase())) return `${to} is a vault no agent owns`;
-    // A v2 trigger names who is paid its fee: only an agent (Trigger now names the owner).
+    // A v2 trigger names who is paid its fee: only an agent (Buy now names the owner).
     if (data.startsWith(SELECTOR.execute)) {
       const rewardTo = `0x${data.slice(34, 74)}`;
       if (data.length !== 74 || !own.has(rewardTo)) return `a trigger that pays its fee to ${rewardTo}, not an agent`;
@@ -479,23 +348,20 @@ interface JsonRpcRequest {
 
 export interface PageWallet {
   agent: Agent;
-  /** What the page is doing, for the budget's record ("swap: buy SPX"). Set it before each step. */
+  /** What the page is doing, for the budget's record ("vault: close and withdraw"). Set it before each step. */
   doing: string;
   /** Every transaction sent for the page, in order. */
   hashes: Hex[];
-  /** Every transaction signed for the page and handed back unsent (private sending), in order. */
-  signed: { hash: Hex; gas: bigint; gasPrice: bigint }[];
 }
 
 /**
  * Give every page in `context` a headless wallet for `agent`, whose requests
  * are checked and signed as the file comment says.
  */
-export async function pageWallet(context: BrowserContext, agent: Agent, doing: string, relayUrl: string | null = null): Promise<PageWallet> {
-  const wallet: PageWallet = { agent, doing, hashes: [], signed: [] };
-  const checked = new Set<string>();
+export async function pageWallet(context: BrowserContext, agent: Agent, doing: string): Promise<PageWallet> {
+  const wallet: PageWallet = { agent, doing, hashes: [] };
   await context.addInitScript(
-    headlessWalletScript({ rpcUrl: settings.rpcUrl, address: agent.address, chainId: 1, refuseSignTypedData: true }),
+    headlessWalletScript({ rpcUrl: settings.rpcUrl, address: agent.address, chainId: 1 }),
   );
 
   const handle = async (route: Route) => {
@@ -518,12 +384,7 @@ export async function pageWallet(context: BrowserContext, agent: Agent, doing: s
     if (body === null || typeof body !== "object" || !SENDS.has(String(body.method))) return route.continue();
     const fail = (message: string) => reply(body.id, { error: { code: -32000, message } });
 
-    if (body.method === "eth_sendRawTransaction") {
-      // Only bytes signed and checked here leave, to the endpoint or the relay.
-      const raw = String(body.params?.[0] ?? "");
-      const hash = /^0x([0-9a-fA-F]{2})+$/.test(raw) ? transactionHash(raw).toLowerCase() : "";
-      return checked.has(hash) ? route.continue() : fail("this test wallet sends only what it signed");
-    }
+    if (body.method !== "eth_sendTransaction") return fail("this test wallet signs only what the page asks it to send");
 
     const tx = (body.params?.[0] ?? {}) as Record<string, string | undefined>;
     if ((tx["from"] ?? "").toLowerCase() !== agent.address || !tx["to"]) {
@@ -535,29 +396,6 @@ export async function pageWallet(context: BrowserContext, agent: Agent, doing: s
       value: BigInt(tx["value"] ?? "0x0"),
     };
     try {
-      if (body.method === "eth_signTransaction") {
-        // Private sending: signed exactly as the page asked, and handed back.
-        const reason = await refusal({ from: agent.address, ...call });
-        if (reason !== null) throw new Error(`${wallet.doing}: refused, ${reason}`);
-        if (Number(BigInt(tx["chainId"] ?? "0x1")) !== 1) throw new Error("asked to sign for a chain other than Ethereum");
-        const gas = BigInt(tx["gas"]!);
-        const gasPrice = BigInt(tx["gasPrice"]!);
-        const prepared: PreparedTransaction = {
-          from: agent.address,
-          chainId: 1,
-          nonce: Number(BigInt(tx["nonce"]!)),
-          ...call,
-          gas,
-          fees: { type: "legacy", gasPrice },
-        };
-        priced(prepared, wallet.doing);
-        const signed = await signPrepared(agent.key, prepared);
-        const hash = signed.hash.toLowerCase() as Hex;
-        reserve(settings, { what: wallet.doing, wallet: agent.name, hash, to: call.to, value: call.value.toString(), maxCost: (call.value + gas * gasPrice).toString() });
-        checked.add(hash);
-        wallet.signed.push({ hash, gas, gasPrice });
-        return reply(body.id, { result: signed.raw });
-      }
       // The headless wallet has already set a gas limit with a real wallet's
       // headroom; it is kept, and so are the fees the page suggested.
       const suggested =
@@ -573,7 +411,6 @@ export async function pageWallet(context: BrowserContext, agent: Agent, doing: s
   };
 
   await context.route((url) => url.href.startsWith(settings.rpcUrl), handle);
-  if (relayUrl !== null && relayUrl !== settings.rpcUrl) await context.route((url) => url.href.startsWith(relayUrl), handle);
   return wallet;
 }
 

@@ -24,7 +24,7 @@
  * ## An eligible address that never signs: a real holder, proven
  *
  * anvil can't prove a block it mined (its state root is zero), so a keeper's
- * or a batch's `rewardTo` that must be eligible is a real mainnet holder,
+ * `rewardTo` that must be eligible is a real mainnet holder,
  * `0xb007…bb8e`, proven by a fresh key from a proof recorded from mainnet
  * (`packages/vault/test/fixtures/proofs`, written by `record-proofs.mjs`).
  * Anyone may submit anyone's proof. On a reused fork it is proven already:
@@ -32,9 +32,8 @@
  *
  * ## An eligible address that must sign: a fresh key, written eligible
  *
- * Help run's connected wallet signs its batch privately, which an
- * impersonated holder can't do (anvil has no key to sign with). So that
- * wallet is a fresh key that buys at least 690 SPX with a real swap on the
+ * An impersonated holder can't sign (anvil has no key for it). So that address
+ * is a fresh key that buys at least 690 SPX with a real swap on the
  * fork, and is then made eligible by writing its `validUntil` record with
  * `anvil_setStorageAt`: the registry's mapping slot 0, at
  * `keccak256(abi.encode(key, 0))`, a layout `test_validUntilIsMappingSlotZero`
@@ -53,16 +52,13 @@ import type { Address, Hex } from "@spdex/core";
 import { addressOfKey, generateSpendingKey, prepareTransaction, signPrepared, type JsonRpc } from "@spdex/chain";
 import {
   DEPLOYMENTS,
-  FACTORY_ABI,
   LATEST_RELEASE,
-  MAINNET_FACTORY,
   MAINNET_REGISTRY,
   MIN_SPX,
   PROOF_TTL,
   REGISTRY_ABI,
   SPX_TOKEN,
   V1_FACTORY_ABI,
-  VAULT_ABI,
   decodeVaultError,
   deployReleaseCalls,
   proveCall,
@@ -188,47 +184,6 @@ export function encodeV1CreateVault(plan: Omit<VaultPlan, "communityWindow" | "t
     functionName: "createVault",
     args: [plan.marketIndex, plan.amountPerBuy, plan.interval, plan.maxBuys, plan.startAt, plan.keeperReward, plan.maxSlippageBps],
   });
-}
-
-/**
- * Every vault the latest release's factory (v2's) lists at `block`, its buys
- * and its buys made inside their community window paid to a community keeper
- * (`windowBuys`), summed:
- * read one vault and one call at a time, the plain way, so a test can hold
- * the app's batched read (Collective DCA) against it. Throws on any call that
- * doesn't answer: unknown is never counted as zero.
- */
-export async function v2BuysAt(rpc: JsonRpc, block: bigint): Promise<{ vaults: number; buys: bigint; windowBuys: bigint }> {
-  const at = hex(block);
-  const call = async (to: Address, data: Hex, what: string): Promise<Hex> => {
-    const answer = (await rpc("eth_call", [{ to, data }, at])) as string;
-    if (typeof answer !== "string" || answer === "0x") throw new Error(`${what} answered nothing at block ${block}`);
-    return answer as Hex;
-  };
-  const factory = lower(MAINNET_FACTORY);
-  const count = decodeFunctionResult({
-    abi: FACTORY_ABI,
-    functionName: "vaultCount",
-    data: await call(factory, encodeFunctionData({ abi: FACTORY_ABI, functionName: "vaultCount" }), "vaultCount()"),
-  });
-  const vaults = decodeFunctionResult({
-    abi: FACTORY_ABI,
-    functionName: "vaultsPage",
-    data: await call(factory, encodeFunctionData({ abi: FACTORY_ABI, functionName: "vaultsPage", args: [0n, count] }), "vaultsPage()"),
-  });
-  if (BigInt(vaults.length) !== count) throw new Error(`the latest release's factory counts ${count} vaults and lists ${vaults.length}`);
-  let buys = 0n;
-  let windowBuys = 0n;
-  for (const vault of vaults) {
-    const to = lower(vault);
-    buys += BigInt(
-      decodeFunctionResult({ abi: VAULT_ABI, functionName: "buysDone", data: await call(to, encodeFunctionData({ abi: VAULT_ABI, functionName: "buysDone" }), `${to}'s buysDone()`) }),
-    );
-    windowBuys += BigInt(
-      decodeFunctionResult({ abi: VAULT_ABI, functionName: "windowBuys", data: await call(to, encodeFunctionData({ abi: VAULT_ABI, functionName: "windowBuys" }), `${to}'s windowBuys()`) }),
-    );
-  }
-  return { vaults: vaults.length, buys, windowBuys };
 }
 
 // ── The registry ──────────────────────────────────────────────────────────────

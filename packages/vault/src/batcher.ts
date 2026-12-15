@@ -15,13 +15,8 @@
  * `MIN_EXECUTE_GAS`). v1's (still on mainnet, still serving v1's vaults) is
  * bound to v1's factory, calls `execute()`, is paid itself, and forwards every
  * reward to `rewardTo` in the same transaction, sweeping any stray WETH with
- * it; it takes no gas argument. A keeper uses them, and so does the app's
- * "Help run the network": a person's wallet sends one batch of due buys in
- * other people's vaults, privately, with every buy fee to that wallet, after
- * the Guard's batch path (`VaultGuard`, packages/guard/src/vault.ts) has
- * checked it at the exact gas it is signed with. The app also reads the
- * batchers' addresses to label a buy in a vault's history "triggered in a
- * batch".
+ * it; it takes no gas argument. A keeper uses them; the app only reads their
+ * addresses, to label a buy in a vault's history.
  *
  * Every batcher has the same answers and the same refusals, so one decoder
  * serves them all; the encoder goes by the batcher's source. What a batch did

@@ -1,52 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { feedbackUrl, shareableAppUrl, sourceUrl } from "./links.js";
-
-describe("shareableAppUrl", () => {
-  it("is null when the build doesn't say where the app is published", () => {
-    expect(shareableAppUrl({})).toBeNull();
-    expect(shareableAppUrl({ appUrl: undefined })).toBeNull();
-    expect(shareableAppUrl({ appUrl: "" })).toBeNull();
-    expect(shareableAppUrl({ appUrl: "   " })).toBeNull();
-  });
-
-  it("gives the published address without its query or fragment, so a card can add #receipt=", () => {
-    expect(shareableAppUrl({ appUrl: "https://example.org" })).toBe("https://example.org/");
-    expect(shareableAppUrl({ appUrl: " https://Example.org/spdex/?utm=x#top " })).toBe("https://example.org/spdex/");
-    expect(shareableAppUrl({ appUrl: "https://example.org:8443/app" })).toBe("https://example.org:8443/app");
-  });
-
-  it("refuses anything but https", () => {
-    for (const appUrl of ["http://example.org", "javascript:alert(1)", "data:text/html,hi", "ipfs://bafy", "example.org"]) {
-      expect(shareableAppUrl({ appUrl })).toBeNull();
-    }
-  });
-
-  it("refuses an address with a user name or password in it", () => {
-    expect(shareableAppUrl({ appUrl: "https://someone@example.org/" })).toBeNull();
-    expect(shareableAppUrl({ appUrl: "https://someone:secret@example.org/" })).toBeNull();
-  });
-
-  it("refuses a name that only means something on one machine or network", () => {
-    const local = [
-      "https://localhost:5173",
-      "https://app.localhost",
-      "https://box.local",
-      "https://intranet",
-      "https://127.0.0.1",
-      "https://0x7f.1",
-      "https://10.0.0.2",
-      "https://192.168.1.20",
-      "https://[::1]",
-      "https://[fd00::1]",
-    ];
-    for (const appUrl of local) expect(shareableAppUrl({ appUrl }), appUrl).toBeNull();
-  });
-
-  it("is not the canonical-origin setting, whatever that is set to", () => {
-    const settings = { VITE_SPDEX_CANONICAL_ORIGIN: "https://example.org" } as never;
-    expect(shareableAppUrl(settings)).toBeNull();
-  });
-});
+import { feedbackUrl, sourceUrl } from "./links.js";
 
 describe("sourceUrl", () => {
   it("is null when the build doesn't say where the source is published", () => {

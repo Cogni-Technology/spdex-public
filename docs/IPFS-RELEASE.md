@@ -42,20 +42,8 @@ Before building:
   writes them into the bundle, so they are part of the CID: someone rebuilding
   to check it needs the same values, the committed `.env.defaults` ones
   included (the public fallback service's address is one). The built-in
-  network service's key and canonical origins are among them; the key is in
+  connection's key and canonical origins are among them; the key is in
   the bundle for anyone to read anyway (`docs/RPC-RUNBOOK.md`).
-- **Read the currency feeds.** `FX_REFERENCE` (`packages/chain/src/fx.ts`)
-  holds each Chainlink feed's answer at the fork's pinned block
-  (`FX_REFERENCE_BLOCK`); an answer outside 0.2× to 5× of it counts as
-  unknown. The integration stage requires exactly those answers, so never
-  re-read them at a recent block on their own: the strict gate would fail.
-  Check only that every currency is well inside its band: `pnpm fx:bands`
-  reads every feed now and fails on any past 3×, and
-  `.github/workflows/fx-bands.yml` runs it every Monday, so a drifting
-  currency (the Argentine peso is the likeliest) is flagged long before 5×.
-  When one is, move the pinned block, and the references with it.
-  `ETH_USD_REFERENCE` (`apps/web/src/lib/money/convert.ts`) is
-  `FX_REFERENCE.ETH`, so it moves with them.
 
 Publish the root CID with the release notes so anyone can check it.
 
@@ -99,33 +87,21 @@ ignore the name and open a CID directly, which is the point.
 
 ## What changes on an IPFS copy
 
-The built-in service's key is allowlisted to the canonical origins
-(`VITE_SPDEX_CANONICAL_ORIGIN`), and the app offers it, beside the user's own
-service in Welcome's first step (Connect to Ethereum), only there; it never
-uses it without asking. On a gateway the key won't work, so that step leaves
-it out and offers a key of the user's own or the public service
-(`docs/RPC-RUNBOOK.md`). A stable name that serves
-the release, such as `https://<name>.eth.limo`, can be a canonical origin too:
-list it in `VITE_SPDEX_CANONICAL_ORIGIN` (comma-separated, each with its
-`https://`; the build refuses a bare host) and in the key's Alchemy Domains
-allowlist, both or neither. Never a gateway's shared origin (`ipfs.io`,
-`*.ipfs.dweb.link`). Otherwise the build is identical: same code, same
-modules, same Guard.
+Only the connection. The built-in service's key is allowlisted to the canonical
+origins (`VITE_SPDEX_CANONICAL_ORIGIN`), so at any other address the app uses the
+public service (`docs/RPC-RUNBOOK.md`). A stable name that serves the release,
+such as `https://<name>.eth.limo`, can be a canonical origin too: list it there
+and in the key's Alchemy Domains allowlist, both or neither. Never a gateway's
+shared origin (`ipfs.io`, `*.ipfs.dweb.link`).
 
 The app uses relative asset paths (`base: "./"`), so it works from a gateway
 subpath such as `https://<gateway>/ipfs/<CID>/` as well as from a domain root.
-A path gateway has one catch, which Trust and exits tells anyone who opens a
-copy that way (`sharedGatewayNote` in `apps/web/src/lib/network/walkaway.ts`):
-the copy shares the browser's storage (settings, records, notification
-permission) with every other site on that gateway, any of which can change
-its settings. A subdomain gateway (`<CID>.ipfs.<gateway>`) keeps them apart.
-Releases opened on one gateway share settings: an older release can't read
-newer ones and starts from the preset.
+A path gateway has one catch: every site on it shares one browser storage. spDEX
+keeps little there, but another site on that gateway could mark its disclaimer as
+read. A subdomain gateway (`<CID>.ipfs.<gateway>`) keeps them apart.
 
-Nothing on a gateway can vouch for itself, and the app doesn't try. Trust and
-exits ("Verify this build") says where the page was loaded from and gives the
-commands below; it never says "verified". `docs/WALKAWAY.md` has the rest of
-that panel.
+Nothing on a gateway can vouch for itself, and the app doesn't try.
+`docs/WALKAWAY.md`, "Verify a build", says what to do instead.
 
 ## Verifying a published build yourself
 

@@ -19,7 +19,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
 
-      # Fork tests, the parity gate and the red-team suite all need anvil.
+      # The fork tests and the browser suite need anvil; the contracts need forge.
       # Without it `pnpm verify --strict` fails rather than skipping, which is
       # the point: CI must never report green on a partial run.
       #

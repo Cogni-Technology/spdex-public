@@ -2,10 +2,12 @@
  * Wallet access over raw EIP-1193.
  *
  * No wallet-connection library. The app needs four methods and an account; a
- * connector framework would add a large dependency, a second opinion about
+ * connector framework would add a large dependency, its own idea of
  * chain state, and a WalletConnect relay that watches sessions — none of which
  * belong in a bundle meant to be pinned to IPFS and audited by hand.
  */
+
+import { pageWallets } from "./wallets.js";
 
 export interface Eip1193Provider {
   request(args: { method: string; params?: unknown[] }): Promise<unknown>;
@@ -19,8 +21,12 @@ declare global {
   }
 }
 
+/**
+ * The wallet every call goes to: the one picked when this browser has several
+ * (lib/wallets.ts, EIP-6963), else `window.ethereum` as it always was.
+ */
 export function detectProvider(): Eip1193Provider | null {
-  return window.ethereum ?? null;
+  return pageWallets().provider();
 }
 
 /**
@@ -69,35 +75,6 @@ export function watchWallet(handlers: {
   };
 }
 
-/**
- * An EIP-7702 delegation on an account, if it has one.
- *
- * A delegated account runs somebody else's code whenever it is *called* — which
- * includes being paid. That is a legitimate and increasingly common setup, and
- * it is also how a compromised key gets turned into a sweeper: the delegate
- * forwards any ether that arrives, in the same transaction, before the owner
- * can do anything about it.
- *
- * spDEX cares because receiving ether is now something it does. The Guard
- * already catches the outcome — it measures what the recipient actually keeps,
- * so a swept payout fails `RECIPIENT_MISMATCH` and is refused before signing —
- * but "the recipient receives nothing" is a baffling thing to read about your
- * own address. Naming the cause turns a refusal into an explanation.
- *
- * The designator is `0xef0100` followed by the delegate's 20 bytes.
- */
-export async function delegationOf(read: ReadRpc, account: string): Promise<`0x${string}` | null> {
-  try {
-    const code = (await read("eth_getCode", [account, "latest"])) as string;
-    if (typeof code !== "string" || !code.toLowerCase().startsWith("0xef0100")) return null;
-    const delegate = `0x${code.slice(8, 48)}`.toLowerCase();
-    return delegate.length === 42 ? (delegate as `0x${string}`) : null;
-  } catch {
-    // An endpoint that will not answer is not evidence of anything.
-    return null;
-  }
-}
-
 /** The chain the wallet is on right now, rather than when it last connected. */
 export async function currentChainId(): Promise<number | null> {
   const provider = detectProvider();
@@ -109,6 +86,9 @@ export async function currentChainId(): Promise<number | null> {
   }
 }
 
+/**
+ * Ask the wallet for its account (the prompt) and its chain.
+ */
 export async function connect(): Promise<{ address: `0x${string}`; chainId: number }> {
   const provider = detectProvider();
   if (!provider) throw new Error("no EIP-1193 wallet found in this browser");
@@ -144,55 +124,6 @@ export interface SendableCall {
    * pool). The limit is the larger of this and the estimate with headroom.
    */
   gasFloor?: bigint;
-  /**
-   * The exact gas limit to sign with. No estimate is taken.
-   *
-   * For a call whose behaviour depends on its gas: the vault batcher reads
-   * `gasleft()` before each vault and skips those it can't afford, so an
-   * estimate settles on the least gas at which *some* vault buys, and the
-   * Guard simulated the call at this limit and no other. A call carries
-   * either this or `gasFloor`, never both.
-   */
-  gas?: bigint;
-  /**
-   * The exact legacy gas price to sign with, in wei. No price is read at
-   * signing time: a caller that worked out whether a transaction pays for
-   * itself did so at one price, and the one signed must be that one. Help run
-   * the network reads it with `privateGasPrice` (lib/submit.ts).
-   */
-  gasPrice?: bigint;
-}
-
-/**
- * Send a transaction and wait for it to actually succeed.
- *
- * Returning as soon as the wallet hands back a hash is the obvious
- * implementation and it is wrong: a transaction that reverts on chain still
- * produces a hash, so the app would report "Swap complete" for a swap that did
- * nothing. An e2e test caught exactly that — it passed against a fork that
- * happened to be funded, and reported success against one that was not.
- *
- * Confirmation is deliberately part of sending rather than an optional extra,
- * so no call site can forget it.
- */
-export async function sendTransaction(from: `0x${string}`, call: SendableCall): Promise<string> {
-  const provider = detectProvider();
-  if (!provider) throw new Error("no EIP-1193 wallet available");
-
-  const hash = (await provider.request({
-    method: "eth_sendTransaction",
-    params: [
-      {
-        from,
-        to: call.to,
-        data: call.data,
-        value: `0x${call.value.toString(16)}`,
-      },
-    ],
-  })) as string;
-
-  // The hash that was mined: a wallet's "Speed up" replaces it.
-  return confirmTransaction(hash);
 }
 
 interface Receipt {
@@ -204,14 +135,8 @@ export type ReadRpc = (method: string, params: unknown[]) => Promise<unknown>;
 
 export interface ConfirmOptions {
   /**
-   * Where to look for the receipt. Defaults to the wallet.
-   *
-   * Private submission needs this. A transaction posted to Flashbots never
-   * enters the public mempool, so the wallet's own node has no knowledge of it
-   * until it is mined — and some wallets answer `eth_getTransactionReceipt`
-   * from a cache that never learns about it at all. Polling the endpoint the
-   * user configured is both more likely to see it and the one they chose to
-   * trust with their reads anyway.
+   * Where to look for the receipt: the app's connection. The wallet when
+   * absent, though some answer `eth_getTransactionReceipt` from a stale cache.
    */
   rpc?: ReadRpc;
   /** How long to wait before giving up. */
@@ -251,11 +176,6 @@ export class TransactionReplaced extends Error {
  * Wait for a transaction to be mined and check it did not revert, and return
  * the hash that was mined: the one given, or the faster copy a wallet's
  * "Speed up" replaced it with (see `waitForSuccess`).
- *
- * Exported separately because private submission sends through a relay rather
- * than the wallet, but still has to be confirmed — and a confirmation step that
- * only some paths perform is a confirmation step that will eventually be
- * skipped.
  */
 export async function confirmTransaction(hash: string, options: ConfirmOptions = {}): Promise<string> {
   const read: ReadRpc =
@@ -274,17 +194,6 @@ export async function confirmTransaction(hash: string, options: ConfirmOptions =
  * saying so is more useful than waiting.
  */
 export const PUBLIC_CONFIRM_TIMEOUT_MS = 120_000;
-
-/**
- * Private submission gets five.
- *
- * A relay does not publish to the mempool; it offers the bundle to builders
- * block by block, and a transaction that misses several blocks in a row is
- * ordinary rather than broken. Sharing the public timeout would report healthy
- * private swaps as failures, which is the worst possible advertisement for the
- * feature — the user concludes privacy does not work and turns it off.
- */
-export const PRIVATE_CONFIRM_TIMEOUT_MS = 300_000;
 
 /** What a pending transaction is, as far as its replacement is concerned. */
 interface Sent {
@@ -319,13 +228,12 @@ async function minedAtNonce(read: ReadRpc, sent: Sent): Promise<(Pick<Sent, "to"
  *
  * A wallet's "Speed up" sends the same call again at the same nonce with a
  * higher fee, under a new hash, and the first can then never be mined: a page
- * that waited only for the first would say "not mined" about a swap that went
+ * that waited only for the first would say "not mined" about a buy that went
  * through. So once the endpoint has shown the transaction (its sender and
  * nonce), a nonce of the sender's used by something else is looked up in the
  * blocks since: the same call is followed and its hash returned; anything
  * else (MetaMask's "Cancel") is `TransactionReplaced`. An endpoint that never
- * shows the transaction (a private one, before it is mined) leaves only the
- * receipt to wait for, as before.
+ * shows the transaction leaves only the receipt to wait for.
  */
 async function waitForSuccess(read: ReadRpc, original: string, timeoutMs: number, options: ConfirmOptions): Promise<string> {
   const deadline = Date.now() + timeoutMs;

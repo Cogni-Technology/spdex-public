@@ -20,13 +20,11 @@ import {
   KNOWN_HEADER_FIELDS,
   MAX_HEADER_FIELDS,
   MAX_UNKNOWN_HEADER_FIELDS,
-  accountProofStorageRoot,
   blockHeaderRlp,
   checkedHeaderOf,
   getProof,
   parseAccountProof,
   parseHeaderRlp,
-  proofRoot,
   readCheckedHeader,
   type RpcBlockHeader,
 } from "./header.js";
@@ -232,7 +230,7 @@ describe("readCheckedHeader", () => {
   });
 
   it("refuses another block than the one asked for, a block that doesn't hash, and no block at all", async () => {
-    await expect(readCheckedHeader(serving(block25999900).rpc, 26_000_000n)).rejects.toThrow(/asked for block 26000000, the network service answered block 25999900/);
+    await expect(readCheckedHeader(serving(block25999900).rpc, 26_000_000n)).rejects.toThrow(/asked for block 26000000, the connection answered block 25999900/);
     await expect(readCheckedHeader(serving(without(block25999900, "requestsHash")).rpc, "finalized")).rejects.toThrow(HeaderHashMismatchError);
     await expect(readCheckedHeader(serving(null).rpc, "finalized")).rejects.toThrow(/no block "finalized"/);
   });
@@ -276,32 +274,6 @@ describe("parseHeaderRlp", () => {
     expect(MAX_HEADER_FIELDS).toBe(32);
     expect(parseHeaderRlp(padded(32))).toMatchObject({ number: 25_999_900n, fields: 32 });
     expect(parseHeaderRlp(padded(33))).toBeNull();
-  });
-});
-
-describe("accountProofStorageRoot", () => {
-  it("reads the storage root from an account proof's leaf: the root its storage proof starts from, in every recorded proof", () => {
-    for (const recorded of [recorded25999900, recorded26000000]) {
-      const root = accountProofStorageRoot(recorded.accountProof);
-      expect(root).toBe(keccak256(recorded.storageProof[0] as Hex));
-    }
-  });
-
-  it("finds the root a proof starts from, the hash of its first node: its block's state root for an account proof", () => {
-    expect(proofRoot(recorded25999900.accountProof)).toBe(recorded25999900.stateRoot);
-    expect(proofRoot(recorded26000000.accountProof)).toBe(recorded26000000.stateRoot);
-    expect(proofRoot(recorded25999900.accountProof.map((n) => n.toUpperCase().replace("0X", "0x")))).toBe(recorded25999900.stateRoot);
-    for (const nodes of [[], ["0x"], ["0x1"], ["not hex"]]) expect(proofRoot(nodes), String(nodes)).toBeNull();
-  });
-
-  it("says null, never throwing, when the last node is no account's leaf", () => {
-    const nodes = recorded25999900.accountProof;
-    // A branch node: what a proof that the account is absent ends with.
-    expect(accountProofStorageRoot(nodes.slice(0, 1))).toBeNull();
-    expect(accountProofStorageRoot([])).toBeNull();
-    expect(accountProofStorageRoot(["0x"])).toBeNull();
-    expect(accountProofStorageRoot(["0x12zz"])).toBeNull();
-    expect(accountProofStorageRoot([toRlp(["0x20", toRlp(["0x01", "0x02"])])])).toBeNull();
   });
 });
 

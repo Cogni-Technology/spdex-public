@@ -29,7 +29,7 @@ fees instead.
 
 Goals:
 
-- SPX holders who run a keeper, or Help run the network in a tab, get first
+- SPX holders who run a keeper get first
   claim on every buy's fee, the first one after a missed slot included
   (decision 10).
 - Outside callers earn only what the community leaves: buys still unmade when
@@ -49,8 +49,8 @@ fixing the fee level in contracts (decision 9).
 
 | | Inside the community window | After it, until the next buy is due |
 |---|---|---|
-| **SPX holders** (a keeper, or Help run) | May make the buy; the fee goes to their own wallet | The same |
-| **The owner** (Trigger now) | May make the buy; the fee comes back to the owner | The same |
+| **SPX holders** (a keeper) | May make the buy; the fee goes to their own wallet | The same |
+| **The owner** (Buy now) | May make the buy; the fee comes back to the owner | The same |
 | **Anyone else**, outside bots included | Can send the call, but can't be paid: the vault refuses any other `rewardTo` | May make the buy; the fee goes to any address |
 
 The window starts when the buy became due, `dueSince`, and lasts
@@ -79,7 +79,7 @@ interval into its slot and the window at most a quarter, so a window always
 ends inside the slot it started in.
 
 **The owner's exception.** `rewardTo == owner` is always allowed, so
-**Trigger now** works inside the window. A caller that pays the fee back to the
+**Buy now** works inside the window. A caller that pays the fee back to the
 owner gains nothing, so this opens no door.
 
 **`execute`'s one parameter (decision 11).** `execute(rewardTo)` names who
@@ -141,7 +141,7 @@ final state, so SPX borrowed and repaid inside one transaction never appears
 in one. The balance check at buy time is different: a flash borrow meets it,
 for no fee and around a whole batch, from Uniswap v4's `PoolManager`
 (measured in `test/forge/FlashBorrow.t.sol`; the figures:
-`docs/UNISWAP-V4.md`, "What the PoolManager lends"). So what the registry
+`docs/THREAT-MODEL.md`, "The community window and the SPX holder registry"). So what the registry
 really filters for is "held 690 SPX at a block's end in the last 30 days",
 and the docs say exactly that (what it lets an address do:
 `docs/THREAT-MODEL.md`, "The community window and the SPX holder registry").
@@ -155,7 +155,7 @@ is one transaction every 30 days.
 
 **The SPX stays in a cold wallet (decision 7).** Eligibility is checked on
 `rewardTo`, the address paid, never on the key that signs. A keeper's server
-holds only gas money. In a tab, Help run pays the connected wallet.
+holds only gas money.
 
 **What proving makes public (decision 24).** That an address held 690 SPX,
 for good, and, through a keeper's buys, which hot key keeps for it: hence the
@@ -231,13 +231,9 @@ small buys, and leaves community keepers a margin.
 
 | Area | What it does |
 |---|---|
-| Community keeping (in Help run the network) | Shows the connected wallet's eligibility, until when, and its SPX against `MIN_SPX`. **Prove my SPX** builds the proof in the browser from `eth_getProof` and the `finalized` block, and sends only if the rebuilt header hashes to the block's real hash. **Prove another address** does the same for any address (decision 22), so a hot browser wallet can prove a keeper's cold `rewardTo`. A warning before a wallet's first proof (decision 24). When the service refuses `eth_getProof`, a "paste a proof" box (`docs/RPC-RUNBOOK.md`, "Proving SPX held: `eth_getProof`"); the app never fetches from anywhere else (rule 4). Lapse reminders (decision 25). |
-| Recurring → Set and forget | One line says who may earn the plan's fee and for how long (decision 3); Expert alone can change the window (decision 26). |
-| Help run the network | Offers only buys of vaults that take `rewardTo` (decision 27), and pays the connected wallet. Buys still inside their window are offered only to an eligible wallet. An ineligible one sees "SPX holders have first claim until 14:32", its shortfall ("You hold 120 of the 690 SPX") and a plain link explaining community keeping, with no buy button (decision 23). Buys past their window are offered to anyone. |
-| Vault cards, Trigger now | Trigger now sends `execute(owner)`, allowed at any time, and the card shows the window: "Community window until 14:32, then open to anyone." |
-| Your activity, "I bought" card | Records each buy's caller, `rewardTo` and `dueSince`, and says who made it: you, a community keeper, or anyone after the window. |
-| Collective DCA, find my vaults | Reads every listed factory's list; the app lists, funds and closes vaults from all of them and creates only on the latest. Collective DCA shows the share of buys made by SPX holders inside their window, from each vault's `windowBuys` read at one block. Display only; unknown when unreadable, never zero. |
-| Guard, red-team suite | `prove` is `VaultGuard`'s sixth transaction (decision 21): refused unless it goes to the release's registry with no ether and a header whose hash the app matched; simulated, and may be signed `unverified`, since it moves no money and a false proof only reverts. Red-team cases: `prove` sent elsewhere, with ether or against the wrong block; a Help run batch paying anyone but the connected wallet; a Trigger now paying anyone but the owner. |
+| The app | Creates vaults with the default window and no turns, on the latest factory; lists, funds, closes and buys for vaults of every listed one. It says who is paid the buy fee, and shows nothing else of the window, the registry or other people's vaults. |
+| Buy now | Sends `execute(owner)`, allowed at any time, so the fee comes back to the owner. |
+| Guard, red-team suite | Four transactions: create, fund, close, Buy now. A Buy now paying anyone but the owner is refused. |
 | Keeper (Docker image, `pnpm keeper`) | Serves every listed release, one batch per batcher. Takes buys inside their window only while its `rewardTo` is eligible, and otherwise waits for the window to close. Sends with the patient tip inside a window, the urgent one only in its tail (decision 19). Logs when its proof lapses; `SPDEX_KEEPER_PROVE=1` proves again before then (decision 20). With a cold `rewardTo` it reports its runway and warns when low (decision 18). `docs/KEEPER.md` runs it. |
 | `keeper:report` | Splits buys by who made them: this keeper, other community keepers, owners, and outside callers after the window. Publishes the share of window buys won by the top 1 and top 5 `rewardTo` addresses over a rolling 30 days, decision 29's figure. |
 
@@ -259,16 +255,14 @@ small buys, and leaves community keepers a margin.
   root is zero), so every proof a test sends is a real mainnet one. An
   eligible address that never signs (a keeper's or a batch's `rewardTo`) is a
   real holder, proven from its recorded proof by a fresh key; one that must
-  sign (Help run's connected wallet) is a fresh key that buys 690 SPX on the
+  sign (a test's own buyer) is a fresh key that buys 690 SPX on the
   fork and is written eligible with `anvil_setStorageAt` (AGENTS.md,
   "Determinism rules"). Fresh keys create every vault and send everything
   else; only the eligible address is borrowed.
-- **E2E** checks the copy, proving (real mainnet holders, the page's
-  `finalized` pinned to a forked block) and the in-window paths, and waits out
-  no window.
-- **Mainnet smoke** (`docs/MAINNET-SMOKE.md`, not a gate stage): a holder
-  agent proves once, Help run is paid inside a window while an outside caller
-  is refused, and a 5-minute plan runs with its 75-second window (decision 33).
+- **E2E** drives the app: create, add money, Buy now and stop, for a vault of each
+  listed release.
+- **Mainnet smoke** (`docs/MAINNET-SMOKE.md`, not a gate stage): an auto-buy
+  through the page, and a keeper paid inside a window (decision 33).
 
 ## Risks and failure modes
 
@@ -287,7 +281,7 @@ none reaches a vault's funds.
 | The developers' keeper wins most window buys | Holders see the developers earning most window fees. | It counts towards decision 29's trigger like anyone else. |
 | Holders bid against each other inside the window | Through private relays, the race can become a tip auction that hands the margin to block builders. | The stock keeper escalates only in the window's last minutes (decision 19). A keeper that bids higher can still win. |
 | A cold-wallet keeper runs out of gas money | It stops sending; buys fall to other keepers, or open after their windows. | Runway in logs and the report, and a warning below a threshold (decision 18). |
-| The person's network service refuses `eth_getProof` | That person can't prove from the app. | The paste-a-proof path, checked against their own service's block hash (decision 22). |
+| The person's connection refuses `eth_getProof` | That person can't prove from the app. | The paste-a-proof path, checked against their own service's block hash (decision 22). |
 | Proving links a holder's wallet to their keeper | Their SPX holding and their hot key become publicly linked. | A warning before the first proof; `docs/KEEPER.md` suggests a wallet kept for the SPX (decision 24). |
 | A hard fork removes or moves EIP-2935 | New proofs fail; existing ones last their 30 days; then windows lapse to open. | The `BLOCKHASH` path covers the last 256 blocks, which include the `finalized` block the app proves; a new registry is a new contract release. |
 | A header format adds fields | None: the registry hashes the header as given and reads only fields 3, 8 and 11 (state root, number, timestamp), which no fork has moved. | Fork tests on a header with every current field (21 on 2026-10-02). |
@@ -297,7 +291,10 @@ none reaches a vault's funds.
 
 ## Decisions
 
-The numbers never change. Decisions 34–38 move the changes most likely to be
+The numbers never change. Decisions 21–27 and 31 describe parts of the app that
+were removed on 2026-12-15 (`docs/SPEC-VAULT-ONLY.md`): proving, reminders,
+changing the window and Help run the network. They are kept as the record of
+what was decided; proving is now the keeper's alone (decision 20). Decisions 34–38 move the changes most likely to be
 wanted off the path of a new deployment (every change in the contracts'
 behaviour needs new contracts, AGENTS.md rule 6), or ship them unused.
 
@@ -325,18 +322,18 @@ behaviour needs new contracts, AGENTS.md rule 6), or ship them unused.
 | 20 | The keeper proving | Opt-in (`SPDEX_KEEPER_PROVE=1`); a fifth signing shape, `prove` for the configured `rewardTo` to a listed registry, with no ether |
 | 21 | `prove` and the Guard | A sixth `VaultGuard` transaction; simulated; may be signed `unverified` |
 | 22 | Whom the panel proves | The connected wallet, or any address typed in; a paste-a-proof path when the service refuses `eth_getProof` |
-| 23 | Ineligible wallets, and how keeping is described | Show the shortfall and a plain link, never a buy button. Keeping is paid work ("Community keepers make other people's buys and are paid for each one; holding 690 SPX is the entry bar."), with no APR or projected earnings anywhere, and past earnings only after the fact |
+| 23 | Ineligible wallets, and how keeping is described | Show the shortfall and a plain link, never a buy button. Keeping is paid work ("Holders of 690+ SPX can make other people's vault buys first, and are paid for each."), with no APR or projected earnings anywhere, and past earnings only after the fact |
 | 24 | What proving makes public | A warning before a wallet's first proof; KEEPER.md suggests a wallet kept for the SPX |
 | 25 | Proof-lapse reminders | A banner from 5 days before, and the buy-due notification path (no icon fetch) while the app is open |
-| 26 | Changing the window | Expert only: presets of 1, 5, 15, 30 and 60 minutes and "a quarter of the interval", any above a quarter of the interval disabled, beside one line: "Shorter: your buy happens sooner when no holder is online. Longer: holders have more time to earn your fee." |
+| 26 | Changing the window | Expert only: presets of 1, 5, 15, 30 and 60 minutes and "a quarter of the interval", any above a quarter of the interval disabled, beside one line: "Shorter: your buy happens sooner when no holder is online. Longer: holders have more time to be paid your fee." |
 | 27 | Vaults without a window, and Help run | The app lists, funds, closes and triggers them as they are, with no way to move a plan. Help run offers only buys of vaults that take `rewardTo` |
 | 28 | Launch | Everything at once. The developers' keeper is eligible like anyone, with no special treatment or disclosure |
 | 29 | When to reopen turns | When one `rewardTo` wins over 50% of window buys for a rolling 30 days, the developers' keeper included |
 | 30 | The review gate | Self-review, the strict gate and fuzzing, and a bug bounty paid in credit; an outside review is welcome, not required. Every vault is labelled "Unaudited" |
 | 31 | A registry bug after deploy | Keep creating vaults, with a notice (`REGISTRY_ADVISORY`) on vault cards, above the form and in the community keeping panel, and ship a fixed registry, vault, factory and batcher as a new contract release |
 | 32 | Testing the window's edges | In forge to the second; one real-time case on the fork, whose clock no test moves. On the fork, eligibility rests on real mainnet proofs, since anvil can't prove its own blocks |
-| 33 | SPX for the mainnet smoke suite | The owner transfers 690 SPX to a holder agent once, and the holder agent's SPX never moves. One exception: `1-swap` sells back the SPX the owner agent just bought, after approving a router for no more than it holds, so the suite goes on testing a sale on mainnet. The suite refuses any other SPX leaving an agent |
-| 34 | The batcher | Bound to no factory: built for WETH, `earned` is the rise in `rewardTo`'s WETH, the per-vault gas is the caller's (`gasPerVault`, at least `MIN_EXECUTE_GAS`). One batcher serves every release whose vaults take `rewardTo`; a fixed batcher ships alone, and `deployments.json` lists batchers apart from releases. The caller, not the batcher, checks that what it lists are vaults: the keeper takes them from listed factories' lists, and the Guard checks a batch the app sends |
+| 33 | SPX for the mainnet smoke suite | The owner transfers 690 SPX to a holder agent once, and the holder agent's SPX never moves. The suite refuses any SPX leaving an agent |
+| 34 | The batcher | Bound to no factory: built for WETH, `earned` is the rise in `rewardTo`'s WETH, the per-vault gas is the caller's (`gasPerVault`, at least `MIN_EXECUTE_GAS`). One batcher serves every release whose vaults take `rewardTo`; a fixed batcher ships alone, and `deployments.json` lists batchers apart from releases. The caller, not the batcher, checks that what it lists are vaults: the keeper takes them from listed factories' lists |
 | 35 | Turns among holders | In the vault, unused: a term `turnBuckets` (0, or 2 to `MAX_TURN_BUCKETS`, 64). With turns, a window's first half goes to the eligible addresses in the slot's bucket (`keccak256(rewardTo) mod k` equal to `keccak256(vault, slot) mod k`), the rest of the window to any eligible address. The app creates every plan with none (`DEFAULT_TURN_BUCKETS`) until decision 29 trips; then an app release, not a deployment, turns them on for new plans |
 | 36 | Releases in the app and the keeper | Data, not names: `build-artifacts` writes every source's ABIs and `SOURCES` with what each can do (`features`, read from its ABIs), and code branches on features. A release built from an existing source (another market list, another registry) is one entry in `deployments.json` |
 | 37 | `close` if unwrapping fails | Pays the budget as WETH: WETH sends a withdrawal with a 2,300-gas stipend, and a fork that repriced what a clone's `receive` costs would otherwise make every `close` revert, for good |

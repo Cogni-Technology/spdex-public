@@ -113,19 +113,9 @@ const STAGES = [
     },
   },
   {
-    id: "parity",
-    description: "Native and QuickJS runtimes agree, fixture by fixture, for every loadable module kind",
-    cmd: ["pnpm", "vitest", "run", "--project", "parity", "--passWithNoTests"],
-  },
-  {
-    id: "conformance",
-    description: "Module interface + capability-escape attempts that must fail",
-    cmd: ["pnpm", "vitest", "run", "--project", "conformance", "--passWithNoTests"],
-  },
-  {
     id: "redteam",
     description:
-      "Guard refuses malicious plans: swaps, tips, scheduled buys, budget transfers, vault transactions (a Trigger now paying anyone but the owner; a holder proof sent anywhere but the release's registry, with ether, or for the wrong block), and Help run batches paying anyone but the account",
+      "The Guard refuses every transaction that isn't exactly a vault's creation, funding, closing or a due buy, and nothing leaves the app any other way",
     cmd: ["pnpm", "vitest", "run", "--project", "redteam", "--passWithNoTests"],
   },
   {

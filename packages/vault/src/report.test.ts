@@ -357,7 +357,7 @@ function scenarioV2Logs(): ChainLog[] {
     boughtV2(W2, 0n, 1n, { keeper: BATCHER_2, rewardTo: Y, dueSince: S }, { block: 114n, tx: T6, logIndex: 0 }),
     logOf(BATCHER_2, "Triggered", { vault: W2, received: 1_000n, gasUsed: 140_000n }, { block: 114n, tx: T6, logIndex: 1 }, "v2"),
     logOf(BATCHER_2, "Batch", { caller: X, rewardTo: Y, listed: 1n, tried: 1n, bought: 1n, earned: FEE }, { block: 114n, tx: T6, logIndex: 2 }, "v2"),
-    // T7: W1's owner, Trigger now: the fee back to itself.
+    // T7: W1's owner, Buy now: the fee back to itself.
     boughtV2(W1, 1n, 2n, { keeper: O4, rewardTo: O4, dueSince: S + HOUR }, { block: 140n, tx: T7, logIndex: 0 }),
     // T8: someone names W2's owner inside its window: the fee went back to the owner, but not by the owner's doing.
     boughtV2(W2, 1n, 2n, { keeper: Z, rewardTo: O5, dueSince: S + HOUR }, { block: 141n, tx: T8, logIndex: 0 }),

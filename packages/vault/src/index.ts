@@ -26,7 +26,7 @@
  * `communityWindow` seconds), a v2 vault pays its fee only to its owner or to
  * an SPX holder the ownerless registry vouches for (`registry.ts`); after
  * that, to anyone, as v1 did (docs/DESIGN.md). The owner may always be
- * paid, so "Trigger now" (`encodeTrigger`) works inside the window. A plan may
+ * paid, so "Buy now" (`encodeTrigger`) works inside the window. A plan may
  * also share its window's first half out in turns (`turnBuckets`); every plan
  * the app creates has none until decision 29 calls for them.
  *
@@ -132,41 +132,8 @@ export * from "./artifacts.js";
 export * from "./releases.js";
 export * from "./batcher.js";
 export * from "./fee.js";
-export * from "./platform.js";
+export * from "./factoryLists.js";
 export * from "./registry.js";
-/**
- * The keeper's pure planning, for the app's "Help run the network": which due
- * vaults a batch carries and the gas it is signed with, and when a buy's
- * community window ends. Only these, from the one keeper module that reads
- * nothing and signs nothing (keeper-plan.ts imports types, the artifacts and
- * the fee); the keeper itself stays behind `@spdex/vault/keeper`
- * (boundaries.test.ts).
- */
-export {
-  COMMUNITY_URGENT_SECONDS,
-  COMMUNITY_URGENT_SHORT_BELOW,
-  DEFAULT_KEEPER_POLICY,
-  MAX_BATCH_GAS_CEILING,
-  RATIO_ONE,
-  batchGasLimit,
-  communityWindowEndsAt,
-  deadlineOf,
-  dueSinceAt,
-  earliestBuyAt,
-  inCommunityWindow,
-  minGasPerAttempt,
-  modelBatchGas,
-  selectBatch,
-  slotStartAt,
-  turnEndsAtOf,
-  urgentFrom,
-  windowOf,
-  type BatchCandidate,
-  type BatchSelection,
-  type BuyWindow,
-  type KeeperPolicy,
-  type SelectedVault,
-} from "./keeper-plan.js";
 
 // ─── Which source a vault's terms are ──────────────────────────────────────────
 
@@ -354,14 +321,6 @@ export function defaultCommunityWindow(interval: bigint): bigint {
   return window < VAULT_LIMITS.MIN_COMMUNITY_WINDOW ? VAULT_LIMITS.MIN_COMMUNITY_WINDOW : window;
 }
 
-/**
- * The windows Expert may choose from (decision 26): 1, 5, 15, 30 and 60
- * minutes, beside "a quarter of the interval" (`maxCommunityWindow`). A preset
- * above `maxCommunityWindow(interval)` is one the factory would refuse, and the
- * app offers it disabled.
- */
-export const COMMUNITY_WINDOW_PRESETS: readonly bigint[] = [60n, 300n, 900n, 1_800n, 3_600n];
-
 // ─── Turns ────────────────────────────────────────────────────────────────────
 
 /**
@@ -460,7 +419,7 @@ export const encodeExecute = (rewardTo: Address): Hex => encodeFunctionData({ ab
 export const encodeExecuteV1 = (): Hex => encodeFunctionData({ abi: V1_VAULT_ABI, functionName: "execute" });
 
 /**
- * "Trigger now"'s calldata for a vault of any release: `execute(owner)` where
+ * "Buy now"'s calldata for a vault of any release: `execute(owner)` where
  * its source takes `rewardTo` — the community window never refuses it, and it
  * pays the fee back to the owner — or v1's `execute()`, which pays it to
  * whoever sends it: the owner, when the owner triggers.
@@ -868,251 +827,7 @@ export async function deploymentBlock(rpc: JsonRpc, address: Address): Promise<b
 
 // ─── Finding an owner's vaults ────────────────────────────────────────────────
 
-/**
- * The first block that can hold a log from any factory built from this
- * repository, on Ethereum and on a fork of it: the one after block 26,000,000.
- *
- * Every test here pins that block (`SPDEX_FORK_BLOCK` in `.env.defaults`,
- * `FORK_BLOCK` in `test/forge/utils/Fork.sol`), and the vault contracts were
- * written against forks of it, after it had been mined. A factory's address
- * commits to its code, so no factory at an address this package computes can
- * have been deployed in that block or before it, and no vault can have been
- * created there. A search for an owner's vaults need look no further back.
- * On the local fork that also keeps a search off the upstream endpoint the fork
- * was seeded from, which answers for every block up to the pinned one and caps
- * how many blocks one log query may span.
- */
-export const VAULT_LOGS_FROM_BLOCK = 26_000_001n;
-
-/**
- * How far back `findVaultsByOwner` looks by default: 2,628,000 blocks, about a
- * year of Ethereum at 7,200 blocks a day. A bound on the work rather than a
- * claim about vaults. The factory's first block (`VAULT_LOGS_FROM_BLOCK`) is
- * the tighter bound for the next year or so.
- */
-export const OWNER_SEARCH_RANGE = 2_628_000n;
-
-/**
- * The first log window an owner search asks for: 100,000 blocks. An endpoint
- * that caps nothing, such as a node of one's own or the local fork, answers a
- * whole search in a query or two. One that caps ranges refuses at once, and the
- * search narrows (`OWNER_SEARCH_WINDOWS`).
- */
-export const OWNER_SEARCH_CHUNK = 100_000n;
-
-/**
- * The narrower windows an owner search falls back to, widest first, when an
- * endpoint refuses one. Hosted endpoints cap `eth_getLogs` ranges, some at ten
- * blocks, so the search steps down on a refusal rather than giving up, as the
- * app's history reader does. (The keeper reads the factory's own vault list
- * instead, `readVaultsPage`, and needs no logs to find vaults.)
- */
-const OWNER_SEARCH_WINDOWS = [10_000n, 2_000n, 500n, 100n, 10n];
-
-/**
- * The most log queries one owner search makes, refused ones included. It keeps
- * a search on an endpoint that answers only ten blocks at a time down to a few
- * seconds, which means such an endpoint lets it search only about the last
- * hour of Ethereum. The result says so (`complete: false`), rather than letting
- * the search run for minutes.
- */
-export const OWNER_SEARCH_MAX_QUERIES = 40;
-
-/** What `findVaultsByOwner` found, and how far it got. */
-export interface OwnerVaults {
-  /** Every vault the logs named, each once, newest first. Only vaults the factory's own logs name. */
-  vaults: Address[];
-  /**
-   * How many vaults the owner had created on this factory by the block the
-   * logs were searched from: `nonces(owner)` at that block. When the search
-   * couldn't get as far as reading that block, the count at the latest one.
-   */
-  expected: bigint;
-  /**
-   * Whether every one of them is accounted for: named by the logs, or handed
-   * in as `known` and proved one of them. False means the search stopped at
-   * its bound (`maxRange`, `oldestBlock` or `maxQueries`) or at an endpoint
-   * that refused to go further, and the ones it didn't reach were all created
-   * before `searchedFrom`.
-   */
-  complete: boolean;
-  /**
-   * The oldest block the logs were read from. Absent when no log was read:
-   * the owner has created no vault, the `known` vaults were all of them, or
-   * the endpoint answered no log query.
-   */
-  searchedFrom?: bigint;
-  /**
-   * What the endpoint said when it refused even the narrowest window, or
-   * wouldn't say which block is newest, which stopped the search; absent when
-   * nothing did.
-   */
-  refusal?: string;
-}
-
-/**
- * Every vault `owner` has created on `factory`, from the chain alone: the
- * factory's count (`nonces(owner)`), then its `VaultCreated` logs, which carry
- * the owner as an indexed topic, read backwards from the newest block until
- * every vault the factory counts is accounted for. One factory a search: an
- * owner's vaults on v1's and v2's are two searches, each with its release's
- * topic.
- *
- * This is how an owner gets back to a vault the app lost track of, because a
- * card was deleted, a config was replaced or wiped, or this is another
- * browser. The vault itself never depended on the app remembering it: it holds
- * its budget and goes on buying.
- *
- * - **Counted first.** An owner who has created nothing costs one `eth_call`
- *   and no log query at all.
- * - **Counted and searched at one block.** Otherwise the count is read again
- *   at the newest block the logs are read to. A count read at a later block
- *   than the logs includes a vault the logs can't show yet, and one read at an
- *   earlier block misses a vault the logs do show; either way a newer vault
- *   stands in for an older one the search never reached, and the result says
- *   "complete" with a vault missing. That costs one more `eth_call`, only for
- *   an owner who has created a vault.
- * - **What the caller knows counts.** `known` are vaults the caller has read
- *   itself, with their terms. Each counts toward the factory's count once its
- *   address proves it one of the owner's first `expected` vaults
- *   (`findVaultNonce` below the count, for `owner`), so a search whose count
- *   they cover makes no log query, and one they partly cover stops sooner. A
- *   vault created after the count was read has a nonce at or above it and
- *   doesn't count: it could otherwise stand in for an older one. They are not
- *   listed in `vaults` unless the logs name them too.
- * - **Newest first, and stops when done.** Vaults are usually recent, so the
- *   usual search is one or two queries however long the chain.
- * - **Narrows on refusal.** It starts at `chunk` blocks per query and steps
- *   down through narrower windows each time the endpoint refuses one, never
- *   widening again.
- * - **Bounded.** It never reads more than `maxRange` blocks back from
- *   `newestBlock`, never below `oldestBlock`, and makes at most `maxQueries`
- *   queries. What it could not reach is reported, never guessed:
- *   `complete: false`, with the count found.
- * - **Only the factory's own logs.** Any contract can emit an event with
- *   `VaultCreated`'s signature (`vaultsCreatedBy` says why that matters), and
- *   an endpoint can ignore a topic filter, so each log is checked for its
- *   emitter and its owner rather than trusted for matching the query.
- *
- * `newestBlock` defaults to the latest block. Pass an older one and the result
- * describes the chain as it was then: vaults created since are neither
- * counted nor looked for.
- *
- * Throws when the first count cannot be read: nothing is known. Once it says
- * the owner has vaults, nothing throws: a newest block or a count that can't
- * be read, or a log query refused at every window, stops the search there,
- * with `refusal`, and the count the search had.
- */
-export async function findVaultsByOwner(
-  rpc: JsonRpc,
-  factory: Address,
-  owner: Address,
-  options: {
-    newestBlock?: bigint;
-    maxRange?: bigint;
-    chunk?: bigint;
-    oldestBlock?: bigint;
-    maxQueries?: number;
-    known?: readonly { vault: Address; terms: VaultTerms }[];
-    /**
-     * The release `factory` belongs to, whose source decides the `VaultCreated`
-     * topic searched for: v1's and v2's differ, since v2's terms carry a window
-     * and its turns. By default `releaseOfFactory(factory)`, and the latest
-     * release for a factory spDEX doesn't list.
-     */
-    release?: VaultRelease;
-  } = {},
-): Promise<OwnerVaults> {
-  const maxRange = options.maxRange ?? OWNER_SEARCH_RANGE;
-  const chunk = options.chunk ?? OWNER_SEARCH_CHUNK;
-  const maxQueries = options.maxQueries ?? OWNER_SEARCH_MAX_QUERIES;
-  if (maxRange <= 0n || chunk <= 0n || !Number.isSafeInteger(maxQueries) || maxQueries < 1) {
-    throw new RangeError("maxRange, chunk and maxQueries must be positive");
-  }
-  const who = lower(owner);
-  // The count only grows, so none now means none at any earlier block: the
-  // one read an owner with no vault costs.
-  const latest = await readVaultNonce(rpc, factory, who);
-  if (latest === 0n) return { vaults: [], expected: 0n, complete: true };
-
-  let newest: bigint;
-  let expected: bigint;
-  try {
-    newest = options.newestBlock ?? BigInt((await rpc("eth_blockNumber", [])) as string);
-    expected = await readVaultNonce(rpc, factory, who, newest);
-  } catch (error) {
-    // The owner has vaults, and saying so is worth more than an error that
-    // drops the count along with the search.
-    return { vaults: [], expected: latest, complete: false, refusal: messageOf(error) };
-  }
-  if (expected === 0n) return { vaults: [], expected, complete: true };
-
-  const proven = new Set<Address>();
-  for (const { vault, terms } of options.known ?? []) {
-    if (findVaultNonce({ factory, owner: who, terms, vault, below: expected }) !== null) proven.add(lower(vault));
-  }
-  const vaults: Address[] = [];
-  const accountedFor = () => BigInt(new Set([...proven, ...vaults]).size);
-
-  const byRange = newest + 1n > maxRange ? newest + 1n - maxRange : 0n;
-  const floor = options.oldestBlock !== undefined && options.oldestBlock > byRange ? options.oldestBlock : byRange;
-  const windows = [chunk, ...OWNER_SEARCH_WINDOWS.filter((window) => window < chunk)];
-  const release = options.release ?? releaseOfFactory(factory) ?? LATEST_RELEASE;
-  const topics = [VAULT_EVENT_TOPICS[sourceOfRelease(release).id].VaultCreated, encodeAbiParameters([{ type: "address" }], [who])];
-
-  let to = newest;
-  let windowIndex = 0;
-  let queries = 0;
-  let searchedFrom: bigint | undefined;
-  let refusal: string | undefined;
-  while (accountedFor() < expected && to >= floor && queries < maxQueries) {
-    const window = windows[windowIndex]!;
-    const start = to + 1n > window ? to + 1n - window : 0n;
-    const from = start < floor ? floor : start;
-    queries += 1;
-    let logs: (RawLog & { blockNumber?: string; logIndex?: string })[];
-    try {
-      logs = (await rpc("eth_getLogs", [{ address: factory, fromBlock: hexBlock(from), toBlock: hexBlock(to), topics }])) as typeof logs;
-    } catch (error) {
-      if (windowIndex + 1 < windows.length) {
-        windowIndex += 1;
-        continue;
-      }
-      refusal = messageOf(error);
-      break;
-    }
-    for (const created of vaultsCreatedBy(factory, newestFirst(logs))) {
-      if (created.owner === who && !vaults.includes(created.vault)) vaults.push(created.vault);
-    }
-    searchedFrom = from;
-    to = from - 1n;
-  }
-  return {
-    vaults,
-    expected,
-    complete: accountedFor() >= expected,
-    ...(searchedFrom === undefined ? {} : { searchedFrom }),
-    ...(refusal === undefined ? {} : { refusal }),
-  };
-}
-
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
 const hexBlock = (block: bigint): Hex => `0x${block.toString(16)}`;
-
-/**
- * Logs in the order they were emitted, newest first. Endpoints return them
- * oldest first, but that is not something to depend on when the order is what
- * "newest first" means: sorted by block and position where both are given.
- */
-function newestFirst<T extends { blockNumber?: string; logIndex?: string }>(logs: readonly T[]): T[] {
-  if (!logs.every((log) => log.blockNumber && log.logIndex)) return [...logs].reverse();
-  const position = (log: T) => (BigInt(log.blockNumber!) << 32n) + BigInt(log.logIndex!);
-  return [...logs].sort((a, b) => {
-    const [pa, pb] = [position(a), position(b)];
-    return pa === pb ? 0 : pa > pb ? -1 : 1;
-  });
-}
 
 // ─── Decoding ─────────────────────────────────────────────────────────────────
 
@@ -1136,6 +851,13 @@ const EVENTS_ABI = Object.fromEntries(
 ) as unknown as Record<SourceId, AnyVaultAbi>;
 
 const topicOf = (abi: readonly unknown[], eventName: string): Hex => encodeEventTopics({ abi: abi as never, eventName } as never)[0] as Hex;
+
+/**
+ * The first block that can hold a log from any factory built from this
+ * repository, on Ethereum and on a fork of it: the one after block 26,000,000,
+ * which every test here pins and the contracts were written after.
+ */
+export const VAULT_LOGS_FROM_BLOCK = 26_000_001n;
 
 /**
  * Every factory and vault event's topic, per source, so that nothing that
@@ -1758,9 +1480,7 @@ export function vaultProgressCallCount(withQuote: boolean): number {
  * One vault's calls in a Multicall3 batch of many: `buysDone`, `lastBuyAt`,
  * `closed`, the vault's WETH and, when asked, `quote()`. Never `status()`,
  * which runs the oracle's `observe` again: whether a buy is due is worked out
- * from these with `earliestBuyAt`. The keeper reads vaults this way, and so
- * does the app's "Help run the network" (`readDueCandidates`); one list keeps
- * the two reading the same figures the same way.
+ * from these with `earliestBuyAt`. The keeper reads vaults this way.
  */
 export function vaultProgressCalls(vault: Address, weth: Address, withQuote: boolean): { to: Address; data: Hex }[] {
   return [
@@ -1788,7 +1508,7 @@ export function decodeVaultProgress(results: readonly string[], offset: number, 
 /**
  * Why this vault's buy cannot happen right now, in the order the vault itself
  * would refuse it; `null` when a trigger sent now would buy, as far as a read
- * can tell. This is what an app's "Trigger now" goes by; a keeper plans from
+ * can tell. This is what an app's "Buy now" goes by; a keeper plans from
  * its own state, and the batcher tries each vault.
  *
  * Chain time throughout (`chainTime`): the vault judges time by blocks. Without
@@ -1836,7 +1556,7 @@ export function fundingRoom(state: Pick<VaultState, "terms" | "status">): bigint
  * Gas one `execute` transaction uses, all in (the 21,000 base included), for a
  * buy of SPX made on its own, at its dearest (a v2 vault's first buy on a busy
  * pool, inside its community window and paid to an eligible holder, so the
- * registry is asked from cold): what "Trigger now"'s gas limit is sized from
+ * registry is asked from cold): what "Buy now"'s gas limit is sized from
  * (`KEEPER_MIN_EXECUTE_GAS_LIMIT`), not what a buy costs. A keeper sends buys
  * only in batches, where a buy costs less; the buy fee is priced from that
  * (`fee.ts`). It covers v1's buys too, which cost less.
@@ -1862,7 +1582,7 @@ export function fundingRoom(state: Pick<VaultState, "terms" | "status">): bigint
  *   figures, and the busy case is the usual one for SPX on mainnet.
  * - **The community window.** Inside it, a `rewardTo` other than the owner
  *   costs the registry's check: about 9,500 cold, 12,000 for an address whose
- *   account is cold too. Trigger now pays the owner, so the registry is never
+ *   account is cold too. Buy now pays the owner, so the registry is never
  *   asked; after the window nobody is.
  * - **The pool's price now**, read beside the average so the floor can follow a
  *   market that has just moved in the owner's favour: a few thousand.
@@ -1894,7 +1614,7 @@ export const KEEPER_GAS_HEADROOM_BPS = 12_000n;
 export const MAX_EXECUTE_GAS_LIMIT = 400_000n;
 
 /**
- * The least gas limit an `execute` sent on its own — the owner's "Trigger now"
+ * The least gas limit an `execute` sent on its own — the owner's "Buy now"
  * — is signed with: `EXECUTE_GAS` plus a wallet's headroom, 396,000.
  *
  * An estimate describes the pool as it was when it was made. A buy estimated
