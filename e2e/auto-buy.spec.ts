@@ -25,6 +25,14 @@ function watchHosts(page: Page): string[] {
   return asked;
 }
 
+/** Continue, pressed until it takes: the gate ignores a tap in its first 400 ms. */
+async function pastDisclaimer(page: Page): Promise<void> {
+  await expect(async () => {
+    await page.getByTestId("disclaimer-continue").click({ timeout: 1_000 });
+    await expect(page.getByTestId("disclaimer")).toHaveCount(0, { timeout: 500 });
+  }).toPass();
+}
+
 async function plan(amountPerBuy: bigint, maxBuys: bigint): Promise<VaultPlan> {
   return {
     marketIndex: 0n,
@@ -281,4 +289,62 @@ test("a wallet on another network is asked to switch, and nothing can be started
   await page.goto("/");
   await expect(page.getByTestId("wrong-network")).toContainText("Your wallet is on Ethereum", { timeout: 60_000 });
   await expect(page.getByTestId("start")).toHaveCount(0);
+});
+
+test.describe("from a phone's browser into a wallet app", () => {
+  test.use({ showDisclaimer: true });
+
+  test("the buttons stand apart, and the form and the disclaimer come along", async ({ page, browser }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { get: () => "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148" }));
+    await page.setViewportSize(PHONE);
+    await page.goto("/");
+    await pastDisclaimer(page);
+    await page.getByTestId("preset-5").click();
+    await page.getByTestId("every-86400").click();
+    await page.getByTestId("count").fill("33");
+    // Each wallet's button, then the line under them: none touches the next.
+    const boxes = [];
+    for (const id of ["metamask", "coinbase", "trust"]) boxes.push((await page.getByTestId(`wallet-link-${id}`).boundingBox())!);
+    boxes.push((await page.getByText("Another wallet?").boundingBox())!);
+    for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.y - (boxes[i - 1]!.y + boxes[i - 1]!.height)).toBeGreaterThanOrEqual(8);
+
+    const href = (await page.getByTestId("wallet-link-coinbase").getAttribute("href"))!;
+    const address = new URL(href).searchParams.get("cb_url")!;
+    // The wallet app's browser: no storage from the first, and a wallet in it.
+    const inWallet = await browser.newContext();
+    try {
+      await keyWallet(inWallet, await freshAccount(ETHER));
+      const there = await inWallet.newPage();
+      await there.goto(address);
+      await expect(there.getByTestId("buys")).toHaveText("33");
+      await expect(there.getByTestId("disclaimer")).toHaveCount(0);
+      await expect(there.getByTestId("amount")).toHaveValue("5");
+      await expect(there.getByTestId("every-86400")).toHaveAttribute("aria-pressed", "true");
+      // The address left behind vouches for nobody's disclaimer.
+      expect(new URL(there.url()).search).toBe("");
+      // Connecting takes the form away while the account is read; it comes back as it was, and after a reload too.
+      await there.getByTestId("connect").click();
+      await expect(there.getByTestId("wallet-line")).toBeVisible();
+      await expect(there.getByTestId("start")).toBeEnabled({ timeout: 60_000 });
+      for (const reload of [false, true]) {
+        if (reload) await there.reload();
+        await expect(there.getByTestId("buys")).toHaveText("33");
+        await expect(there.getByTestId("amount")).toHaveValue("5");
+        await expect(there.getByTestId("every-86400")).toHaveAttribute("aria-pressed", "true");
+      }
+    } finally {
+      await inWallet.close();
+    }
+    // Passed on later, the same link fills in the form but shows the disclaimer.
+    const later = await browser.newContext();
+    try {
+      const there = await later.newPage();
+      await there.goto(address.replace(/_\d+$/, "_1700000000"));
+      await expect(there.getByTestId("disclaimer")).toBeVisible();
+      await pastDisclaimer(there);
+      await expect(there.getByTestId("buys")).toHaveText("33");
+    } finally {
+      await later.close();
+    }
+  });
 });

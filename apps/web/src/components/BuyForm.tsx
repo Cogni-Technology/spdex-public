@@ -10,7 +10,9 @@ import { useId, useState, type CSSProperties } from "react";
 import { Banner, Button, Disclosure, Panel, Row, Toggle } from "@spdex/ui";
 import { AMOUNT_PRESETS, DEFAULT_FIELDS, INTERVALS, buysBar, feeShareText, quote, shortText, type Fields } from "../lib/form.js";
 import { dateText, ethText, formatCount } from "../lib/format.js";
+import type { Handoff } from "../lib/handoff.js";
 import { onMobileBrowser } from "../lib/walletLinks.js";
+import { usePref, type PrefStore } from "../lib/prefs.js";
 import { moneyText, usdOf } from "../lib/prices.js";
 import type { AutoBuy } from "../lib/useAutoBuy.js";
 import { GetEth } from "./GetEth.js";
@@ -19,20 +21,24 @@ import { GetWallet } from "./GetWallet.js";
 export function BuyForm({
   app,
   title,
+  draft,
   onCancel,
 }: {
   app: AutoBuy;
   title: string;
+  /** Where the form is kept, so it outlives this component and a reload. */
+  draft: PrefStore<Handoff | null>;
   onCancel?: (() => void) | undefined;
 }) {
   const everyId = useId();
   const barId = useId();
-  const [typed, setFields] = useState<Omit<Fields, "count">>(DEFAULT_FIELDS);
+  const kept = usePref(draft);
+  const typed: Omit<Fields, "count"> = { amount: kept?.amount ?? DEFAULT_FIELDS.amount, intervalSeconds: kept?.intervalSeconds ?? DEFAULT_FIELDS.intervalSeconds };
   // Where the person dragged the bar; null until they do, and again when they
   // change how often, since twelve weeks and twelve days are different plans.
-  const [chosen, setChosen] = useState<number | null>(null);
+  const chosen = kept?.chosen ?? null;
   const [details, setDetails] = useState(false);
-  const set = (next: Partial<Omit<Fields, "count">>) => setFields((was) => ({ ...was, ...next }));
+  const set = (next: Partial<Handoff>) => draft.set({ ...typed, chosen, ...next });
   const { prices, fees, support } = app.market;
   const bar = buysBar(typed, chosen, prices);
   const fields: Fields = { ...typed, count: bar.count };
@@ -52,7 +58,7 @@ export function BuyForm({
 
   const action = () => {
     if (app.wallet === null) {
-      if (app.wallets.length === 0 && (typeof window === "undefined" || (window as { ethereum?: unknown }).ethereum === undefined)) return <GetWallet mobile={onMobileBrowser()} />;
+      if (app.wallets.length === 0 && (typeof window === "undefined" || (window as { ethereum?: unknown }).ethereum === undefined)) return <GetWallet mobile={onMobileBrowser()} plan={{ ...typed, chosen }} nowMs={app.nowMs} />;
       return (
         <Button testId="connect" onClick={app.connectWallet} ariaDisabled={app.connecting}>
           {app.connecting ? "Check your wallet…" : "Connect wallet"}
@@ -119,8 +125,7 @@ export function BuyForm({
           options={INTERVALS.map(({ seconds, label }) => ({ value: String(seconds), label }))}
           value={String(fields.intervalSeconds)}
           onChange={(seconds) => {
-            setChosen(null);
-            set({ intervalSeconds: Number(seconds) });
+            set({ intervalSeconds: Number(seconds), chosen: null });
           }}
         />
       </div>
@@ -146,7 +151,7 @@ export function BuyForm({
           value={bar.count}
           disabled={bar.most === 1}
           aria-valuetext={figures === null ? buys : `${buys}, ${money(figures.fund)} in total`}
-          onChange={(event) => setChosen(Number(event.target.value))}
+          onChange={(event) => set({ chosen: Number(event.target.value) })}
         />
         {problem !== null ? (
           <p className="spdex-problem" role="alert" data-testid="problem">

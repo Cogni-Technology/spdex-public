@@ -9,10 +9,9 @@
  *
  * These are links the person presses (rule 4), to the wallet makers' own
  * link domains, which hand the page's address to the app. Nothing is fetched
- * from here. The address is this page's, without its `#`: a fragment can
- * carry a shared config or a receipt, which is the person's to pass on, not
- * the link's. spDEX's storage stays in this browser, so the wallet's browser
- * starts fresh (the disclaimer and the Welcome steps again).
+ * from here. The address is this page's, without its `#`. spDEX's storage stays
+ * in this browser, so the form and the accepted disclaimer travel in the
+ * address (handoff.ts).
  *
  * Only wallets whose link format is published and stable are listed; any
  * other wallet's browser reaches the page by its address (`pageAddress`).

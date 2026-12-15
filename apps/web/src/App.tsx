@@ -3,7 +3,7 @@
  * auto-buy sees the form; someone with one sees how it is going.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Banner, Button, Disclosure, Panel, Stat } from "@spdex/ui";
 import { TOKENS } from "@spdex/chain";
 import { Backdrop } from "./components/Backdrop.js";
@@ -16,6 +16,7 @@ import { WalletPicker } from "./components/WalletPicker.js";
 import { DISCLAIMER_PREF, DISCLAIMER_VERSION, disclaimerSeen } from "./lib/disclaimer.js";
 import { dismissEarlierPlans, hasEarlierPlans } from "./lib/earlier.js";
 import { explorerUrl, formatAmount, shortAddress, usdText } from "./lib/format.js";
+import { DRAFT_PREF, takeHandoff } from "./lib/handoff.js";
 import { networkName } from "./lib/networks.js";
 import { OUTBOUND_LINK } from "./lib/onramp.js";
 import { createPrefStore, usePref } from "./lib/prefs.js";
@@ -25,6 +26,13 @@ import { detectProvider } from "./lib/wallet.js";
 import { showSpxInWallet } from "./lib/watchAsset.js";
 
 const disclaimer = createPrefStore(DISCLAIMER_PREF);
+
+const draft = createPrefStore(DRAFT_PREF);
+
+// Opened from a phone's browser into a wallet app's: the form as it was, and the disclaimer accepted minutes ago.
+const handoff = takeHandoff();
+if (handoff.accepted) disclaimer.set(DISCLAIMER_VERSION);
+if (handoff.plan !== null) draft.set(handoff.plan);
 
 /** Uniswap's own page, SPX in and ETH out: selling is the person's, at a site the link names. */
 const SELL_URL = `https://app.uniswap.org/swap?chain=mainnet&inputCurrency=${TOKENS.SPX.address}&outputCurrency=ETH`;
@@ -76,6 +84,16 @@ function Home({ app }: { app: AutoBuy }) {
   // Not until the account's vaults are known: a second plan made because the first couldn't be read costs real money.
   const form = !looking && !unread && (app.pending === null || starting) && (running.length === 0 || another);
 
+  // Once a plan is sent, and no longer on screen as it goes, the next form starts afresh.
+  const sent = useRef(false);
+  const hash = app.pending?.creation.hash ?? null;
+  useEffect(() => {
+    if (hash !== null) sent.current = true;
+    if (!sent.current || starting) return;
+    sent.current = false;
+    draft.set(null);
+  }, [hash, starting]);
+
   return (
     <>
       <Notices app={app} />
@@ -91,7 +109,10 @@ function Home({ app }: { app: AutoBuy }) {
       {form ? (
         <BuyForm
           app={app}
-          title={running.length === 0 ? "Auto-buy SPX" : "Start another"} onCancel={running.length > 0 && !starting ? () => setAnother(false) : undefined} />
+          title={running.length === 0 ? "Auto-buy SPX" : "Start another"}
+          draft={draft}
+          onCancel={running.length > 0 && !starting ? () => setAnother(false) : undefined}
+        />
       ) : null}
       {account !== null && ((account.spx ?? 0n) > 0n || vaults.length > 0) ? <YourSpx app={app} spx={account.spx} /> : null}
       {running.length > 0 && !another && app.pending === null ? (
