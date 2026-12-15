@@ -1,14 +1,6 @@
 /**
  * Small facts about this browser, and how each is kept: `readPref`,
- * `writePref` and `createPrefStore`, which every per-browser preference uses
- * (the view and the One-time pair here; Welcome, the stack goal, buy-due
- * notifications and the money preferences beside their features).
- *
- * Kept out of the config for the reason `spdex.features.seen.v1` is: they are
- * not settings. A config carries them into exports, diffs and shared links,
- * where "this person last looked at Expert" would be a line of noise in the
- * one view that has to stay worth reading — and would mark an untouched
- * config as customised.
+ * `writePref` and `createPrefStore`.
  *
  * Every read is defensive and falls back to the newcomer's default. Storage
  * can throw (private browsing, a blocked site), hold something an older build
@@ -18,7 +10,6 @@
 
 import { useSyncExternalStore } from "react";
 import { pageStorage } from "./page.js";
-import { TOKEN_LIST } from "./tokens.js";
 
 export interface PrefStorage {
   getItem(key: string): string | null;
@@ -143,85 +134,3 @@ export function usePref<T>(store: PrefStore<T>): T {
 
 // ─── The view and the One-time pair ───────────────────────────────────────────
 
-export const VIEW_KEY = "spdex.view.v1";
-export const PAIR_KEY = "spdex.swap.pair.v1";
-
-export type View = "recommended" | "expert";
-
-/** Simple unless this browser last chose Expert. */
-const VIEW: Pref<View> = {
-  key: VIEW_KEY,
-  parse: (raw) => (raw === "expert" ? "expert" : "recommended"),
-  format: (view) => view,
-};
-
-export function loadView(storage: PrefStorage | null = pageStorage()): View {
-  return readPref(VIEW, storage);
-}
-
-export function saveView(view: View, storage: PrefStorage | null = pageStorage()): void {
-  writePref(VIEW, view, storage);
-}
-
-export interface SwapPair {
-  /** Token symbols, as the One-time selects' option values. */
-  in: string;
-  out: string;
-}
-
-/**
- * ETH → SPX: what a newcomer arrives holding, and what spDEX is for.
- *
- * The e2e suite pins WETH → SPX instead (e2e/fixtures.ts), so its default path
- * keeps exercising the permission step, which ETH-in never has.
- */
-export const DEFAULT_PAIR: SwapPair = { in: "ETH", out: "SPX" };
-
-const WRAP = new Set(["ETH", "WETH"]);
-
-/**
- * True when both symbols are listed and form a trade.
- *
- * ETH ↔ WETH is refused as well as a token against itself: it is a wrap, which
- * spDEX does not do, and remembering it would greet a returning visitor with
- * an error before they had touched anything.
- */
-export function isUsablePair(pair: SwapPair, symbols: readonly string[] = TOKEN_LIST.map((t) => t.symbol)): boolean {
-  if (!symbols.includes(pair.in) || !symbols.includes(pair.out)) return false;
-  if (pair.in === pair.out) return false;
-  return !(WRAP.has(pair.in) && WRAP.has(pair.out));
-}
-
-/**
- * The pair after picking `symbol` on one side of it. Picking the token already
- * on the other side swaps the two, as the ⇅ button does, so the selects never
- * show one token on both sides ("SPX → SPX", with no market and a Get price
- * that can only refuse).
- */
-export function pairAfterPick(pair: SwapPair, side: "in" | "out", symbol: string): SwapPair {
-  if (side === "in") return symbol === pair.out ? { in: symbol, out: pair.in } : { in: symbol, out: pair.out };
-  return symbol === pair.in ? { in: pair.out, out: symbol } : { in: pair.in, out: symbol };
-}
-
-/** The pair this browser last used, if it is still a usable one; otherwise ETH → SPX. */
-const PAIR: Pref<SwapPair> = {
-  key: PAIR_KEY,
-  parse(raw) {
-    const parsed: unknown = raw === null ? null : JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return { ...DEFAULT_PAIR };
-    const { in: tokenIn, out: tokenOut } = parsed as Record<string, unknown>;
-    if (typeof tokenIn !== "string" || typeof tokenOut !== "string") return { ...DEFAULT_PAIR };
-    const pair = { in: tokenIn, out: tokenOut };
-    return isUsablePair(pair) ? pair : { ...DEFAULT_PAIR };
-  },
-  format: (pair) => JSON.stringify({ in: pair.in, out: pair.out }),
-};
-
-export function loadPair(storage: PrefStorage | null = pageStorage()): SwapPair {
-  return readPref(PAIR, storage);
-}
-
-/** Remembers a pair, but only a usable one: a half-picked pair is not a preference. */
-export function savePair(pair: SwapPair, storage: PrefStorage | null = pageStorage()): void {
-  if (isUsablePair(pair)) writePref(PAIR, pair, storage);
-}

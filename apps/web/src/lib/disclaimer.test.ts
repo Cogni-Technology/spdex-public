@@ -15,7 +15,6 @@ import {
   OFFICIAL_RELEASE,
   type GateKey,
 } from "./disclaimer.js";
-import { GLOSSARY } from "./names.js";
 
 describe("disclaimer version", () => {
   it("is kept under its own key, as the version string", () => {
@@ -33,18 +32,12 @@ describe("disclaimer version", () => {
     expect(disclaimerSeen("2026-11", "2026-10")).toBe(false);
   });
 
-  it("shows v2's text again to a browser that continued past the text that shipped first", () => {
+  it("shows the text again to a browser that continued past an earlier one", () => {
     // 2026-10 is live at www.spdex.io; its section on vaults said whoever
     // triggers a buy is paid, which v2's community window made untrue.
     expect(DISCLAIMER_VERSION).not.toBe("2026-10");
     expect(disclaimerSeen("2026-10")).toBe(false);
-  });
-
-  it("shows the text again to a browser that continued past it when the service was chosen on a first screen", () => {
-    // 2026-10b said "the one you choose on the first screen"; the choice is
-    // Welcome's first step now, "Connect to Ethereum".
-    expect(disclaimerSeen("2026-10b")).toBe(false);
-    expect(DISCLAIMER_SECTIONS[6]!.text).not.toContain("first screen");
+    expect(disclaimerSeen("2026-10d")).toBe(false);
   });
 
   it("imports nothing at run time, so the e2e fixtures can read it without the app", () => {
@@ -61,7 +54,7 @@ describe("disclaimer text", () => {
     expect(DISCLAIMER_SECTIONS).toHaveLength(10);
     const words = all.split(/\s+/).filter(Boolean).length;
     expect(words).toBeGreaterThan(300);
-    expect(words).toBeLessThan(460);
+    expect(words).toBeLessThan(475);
   });
 
   it("names its version, so a changed text is recognisably a new one", () => {
@@ -82,18 +75,14 @@ describe("disclaimer text", () => {
     expect(`${all} ${FOOTER_LINE}`).not.toMatch(/fan-made/i);
   });
 
-  it("says which network service is used in words true of every copy, as the glossary does", () => {
-    // The built-in service exists only at a release's own address (lib/store.ts
-    // `bundledRpcAvailable`); elsewhere the chooser says it isn't offered.
+  it("names both services a copy may read through, and that each sees the address", () => {
     const services = DISCLAIMER_SECTIONS[6]!.text;
-    expect(services).toContain(
-      `can see your IP address: the one you choose when you connect to Ethereum. ${OFFICIAL_RELEASE}, the publisher's built-in service is among the choices.`,
-    );
-    // The glossary says the same in its own words.
-    expect(GLOSSARY.networkService).toContain(
-      "through a network service (an RPC endpoint): the one you choose when you first open it.",
-    );
-    expect(`${services} ${GLOSSARY.networkService}`).not.toMatch(/: the built-in one,? (?:set up by this copy's publisher, )?unless/);
+    expect(services).toContain("can see your IP address and the wallet address you connect");
+    expect(services).toContain("the publisher's built-in service, Alchemy");
+    expect(services).toContain("a free public one, PublicNode");
+    // The public one is a build setting; the release's default is the one named.
+    const defaults = readFileSync(fileURLToPath(new URL("../../../../.env.defaults", import.meta.url)), "utf8");
+    expect(defaults).toMatch(/^VITE_SPDEX_PUBLIC_FALLBACK_RPC_URL=https:\/\/[a-z-]+\.publicnode\.com$/m);
   });
 
   it("says who a vault pays, as v2's vaults do: whoever makes the buy or a wallet they name, and only you or a proven holder at first", () => {

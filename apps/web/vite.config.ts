@@ -13,7 +13,7 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
  *
  * Vite reads `.env` files by its own names only, never `.env.defaults`, so
  * without this a value committed there (the public fallback service, above
- * all) reached no build, dev server or release, and its button never showed.
+ * all) reached no build, dev server or release.
  * Put into `process.env`, where Vite looks next, only for a name nothing
  * else set: the defaults are the lowest layer, as `scripts/env.mjs` has them
  * for every other tool. The values are part of what's built, so a release
@@ -30,9 +30,9 @@ function applyEnvDefaults(mode: string): void {
  * `VITE_SPDEX_CANONICAL_ORIGIN`'s entries that aren't an http(s) origin
  * ("spdex.example", say, which is how Alchemy's Domains list writes a host).
  *
- * The app fails closed on any of them (lib/store.ts `canonicalOrigins`): the
- * built-in service is then used and offered nowhere, so a newcomer at the real
- * domain would be asked to choose a service. A release refuses to build with
+ * The app fails closed on any of them (lib/connection.ts `canonicalOrigins`): the
+ * built-in service is then used nowhere, and every visit goes through the public
+ * one. A release refuses to build with
  * one; a dev server says so and carries on.
  */
 function unreadableCanonical(value: string): string[] {
@@ -56,7 +56,7 @@ function checkCanonical(mode: string, command: "build" | "serve"): void {
   const message =
     `VITE_SPDEX_CANONICAL_ORIGIN has ${bad.map((part) => JSON.stringify(part)).join(", ")}, which isn't an origin. ` +
     "Write each as the browser does, scheme included (https://spdex.example). Until then the built-in network " +
-    "service is used and offered nowhere (docs/RPC-RUNBOOK.md).";
+    "service is used nowhere (docs/RPC-RUNBOOK.md).";
   if (command === "build") throw new Error(message);
   console.warn(`\n${message}\n`);
 }
@@ -88,15 +88,37 @@ function fontLicences(): Plugin {
   };
 }
 
+/**
+ * The page's `connect-src`, opened to exactly the services this build names
+ * (lib/connection.ts), so the browser itself refuses a request anywhere else
+ * (AGENTS.md rule 4). Origins only: a key in a service's path never reaches
+ * the HTML from here. The dev server's own socket is added while serving.
+ */
+function connectOnly(mode: string, command: "build" | "serve"): Plugin {
+  return {
+    name: "spdex-connect-only",
+    transformIndexHtml(html) {
+      const env = loadEnv(mode, ROOT, "VITE_");
+      const origins = ["VITE_SPDEX_DEFAULT_RPC_URL", "VITE_SPDEX_PUBLIC_FALLBACK_RPC_URL"].flatMap((name) => {
+        const value = env[name];
+        return value ? [new URL(value).origin] : [];
+      });
+      const sources = ["'self'", ...new Set(origins), ...(command === "serve" ? ["ws:"] : [])].join(" ");
+      const opened = html.replace("connect-src 'self'", `connect-src ${sources}`);
+      if (opened === html) throw new Error("index.html's Content-Security-Policy no longer has connect-src 'self'");
+      return opened;
+    },
+  };
+}
+
 export default defineConfig(({ mode, command }) => {
   applyEnvDefaults(mode);
   checkCanonical(mode, command);
   return {
-    plugins: [react(), fontLicences()],
+    plugins: [react(), fontLicences(), connectOnly(mode, command)],
     // Env files live at the repo root, not in this app. Without this, every
     // VITE_SPDEX_* value silently reads as undefined — which does not error, it
-    // just makes the built-in service and the public fallback quietly vanish
-    // from the first-run screen.
+    // just leaves the app without a connection.
     envDir: ROOT,
     server: { port: 5173, strictPort: true },
     build: {

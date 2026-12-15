@@ -2,7 +2,7 @@
  * The backdrop's picture, shipped with the app.
  *
  * theme.css ("Art") fixes the layer behind the page and lays it under the
- * masthead and the widget's gap too; this names the picture it lays, and
+ * masthead too; this names the picture it lays, and
  * where it lays it. The picture is ./assets/backdrop (README.md beside it
  * says how it was made): 2560 × 1440, as AVIF (70 KB) and WebP (109 KB).
  * A browser that can choose by type() takes the AVIF; one that can't
@@ -31,12 +31,10 @@
 }
 
 /*
- * Where it goes. Two things in the picture must never sit under a sticker,
- * the widget or the centre column: the lead banner's SPX print (the
+ * Where it goes. Two things in the picture must never sit under
+ * the centre column: the lead banner's SPX print (the
  * picture's x 134-233, y 579-683) and the SPX coin inside the crystal
- * (x 1933-2080, y 468-632). theme.css keeps the stickers to each rail's
- * right-hand side, so the left rail is clear along the window's edge and the
- * right rail beside the centre column. The picture is placed from the
+ * (x 1933-2080, y 468-632). The picture is placed from the
  * layout's own measures, so one set of rules holds at every window size and
  * text size:
  *

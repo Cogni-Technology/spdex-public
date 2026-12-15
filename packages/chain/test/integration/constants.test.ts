@@ -15,7 +15,7 @@
  */
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { CHAINLINK_FEEDS, CONTRACTS, TOKENS } from "../../src/constants.js";
+import { CONTRACTS, TOKENS } from "../../src/constants.js";
 
 const FORK_URL = process.env.SPDEX_FORK_URL ?? "http://127.0.0.1:8545";
 const EXPECTED_BLOCK = BigInt(process.env.SPDEX_FORK_BLOCK ?? "26000000");
@@ -95,28 +95,10 @@ describe("contract addresses", () => {
   });
 });
 
-describe("Chainlink feeds", () => {
-  // At the pinned block: a feed's description and decimals are what the
-  // build relies on, and they are fixed there. The answers themselves are
-  // checked in fx.test.ts.
-  const pinned = `0x${EXPECTED_BLOCK.toString(16)}`;
-
-  it.each(Object.entries(CHAINLINK_FEEDS))("%s / USD is the feed its name says, with its decimals", async (name, feed) => {
-    const description = decodeString(await rpc<string>("eth_call", [{ to: feed.address, data: "0x7284e416" }, pinned]));
-    const decimals = Number.parseInt(await rpc<string>("eth_call", [{ to: feed.address, data: "0x313ce567" }, pinned]), 16);
-    expect(description).toBe(`${name} / USD`);
-    expect(decimals).toBe(feed.decimals);
-  });
-});
-
 describe("native value in simulations", () => {
   it("reports native transfers as a Transfer log from the native pseudo-address", async () => {
-    // Pinned deliberately. Phase 1 declined to account for native ETH from
-    // simulation logs because the emitter address was implementation-defined,
-    // so the Guard bounds ETH statically instead. This test records what a real
-    // node actually does, so that when a venue needs native accounting the
-    // decision rests on evidence — and so a provider that reports it
-    // differently fails here rather than producing unchecked swaps.
+    // Pinned deliberately: the Guard reads ether from these logs, so a node that
+    // reported it differently must fail here, not produce unchecked sends.
     const from = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266";
     const to = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
 
@@ -147,18 +129,9 @@ describe("native value in simulations", () => {
 });
 
 describe("native movement in simulation", () => {
-  /*
-   * The test above pins a *top-level* value transfer. This pins the internal
-   * case, which is the one the ETH paths actually depend on: when a user sells
-   * a token for ether, the value never moves at the top level at all — the
-   * router takes delivery of WETH, unwraps it, and forwards ether from inside
-   * the call.
-   *
-   * If `traceTransfers` reported only top-level movement, the Guard would see
-   * the recipient receive nothing and refuse every swap that pays out ether,
-   * with a message pointing at the wrong thing entirely. Cheap to assert, and
-   * the alternative is discovering it from a baffling refusal.
-   */
+  // The test above pins a top-level send. This pins ether a contract forwards,
+  // which is how a closing vault pays its owner: without it the Guard would see
+  // the owner receive nothing, and refuse every close.
   it("reports ether forwarded by a contract, not only top-level sends", async () => {
     const [from] = await rpc<string[]>("eth_accounts", []);
     // Wrap, then unwrap: the withdrawal sends ether back from inside WETH9,

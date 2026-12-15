@@ -6,7 +6,7 @@
  * A contract can check a past block's state only through that block's hash,
  * which the chain itself keeps (`BLOCKHASH` for the last 256 blocks, EIP-2935's
  * history contract for the last 8,191). Everything else a proof carries — the
- * header, the account and storage proofs — comes from a network service, and
+ * header, the account and storage proofs — comes from a connection, and
  * is believed only once it hashes back to that one value. So the header here
  * is rebuilt, field by field, from the service's JSON answer, and refused
  * unless its keccak256 is the hash the same answer states: a service that
@@ -45,7 +45,7 @@
  * the bytes they are.
  *
  * Nothing here signs, and nothing here makes a request but through the `rpc`
- * it is given: the person's own network service, or an operator's.
+ * it is given: the person's own connection, or an operator's.
  */
 
 import { fromRlp, keccak256, toRlp } from "viem";
@@ -217,7 +217,7 @@ export class HeaderHashMismatchError extends Error {
     readonly actual: Hex,
   ) {
     super(
-      `block ${number}'s header, rebuilt from the network service's answer, hashes to ${actual}, not to the block's hash ${expected}: ` +
+      `block ${number}'s header, rebuilt from the connection's answer, hashes to ${actual}, not to the block's hash ${expected}: ` +
         "the service answered wrongly, or a hard fork changed the header in a way this build doesn't know and a newer one must",
     );
     this.name = "HeaderHashMismatchError";
@@ -294,7 +294,7 @@ function minimalQuantity(value: bigint): Hex {
 }
 
 /**
- * A block's header from the network service, checked against its own hash:
+ * A block's header from the connection, checked against its own hash:
  * `eth_getBlockByNumber(tag, false)`, rebuilt, and refused unless it hashes to
  * the hash the service stated (`HeaderHashMismatchError`) — or, asked for a
  * number, unless it is that block.
@@ -306,10 +306,10 @@ function minimalQuantity(value: bigint): Hex {
 export async function readCheckedHeader(rpc: JsonRpc, tag: "finalized" | "safe" | "latest" | bigint): Promise<CheckedHeader> {
   const asked = typeof tag === "bigint" ? hexQuantity(tag) : tag;
   const block = (await rpc("eth_getBlockByNumber", [asked, false])) as RpcBlockHeader | null;
-  if (block === null || typeof block !== "object") throw new Error(`the network service has no block ${typeof tag === "bigint" ? tag : `"${tag}"`}`);
+  if (block === null || typeof block !== "object") throw new Error(`the connection has no block ${typeof tag === "bigint" ? tag : `"${tag}"`}`);
   const header = checkedHeaderOf(block);
   if (typeof tag === "bigint" && header.number !== tag) {
-    throw new Error(`asked for block ${tag}, the network service answered block ${header.number}`);
+    throw new Error(`asked for block ${tag}, the connection answered block ${header.number}`);
   }
   return header;
 }
@@ -389,47 +389,11 @@ export interface AccountProof {
 export async function getProof(rpc: JsonRpc, address: Address, slots: readonly Hex[], blockNumber: bigint): Promise<AccountProof> {
   const answer = await rpc("eth_getProof", [address, [...slots], hexQuantity(blockNumber)]);
   const proof = parseAccountProof(answer);
-  if (proof === null) throw new Error(`the network service's answer to eth_getProof at block ${blockNumber} is not a proof`);
+  if (proof === null) throw new Error(`the connection's answer to eth_getProof at block ${blockNumber} is not a proof`);
   if (proof.storageProof.length !== slots.length) {
-    throw new Error(`the network service answered eth_getProof with ${proof.storageProof.length} storage proofs for ${slots.length} slots`);
+    throw new Error(`the connection answered eth_getProof with ${proof.storageProof.length} storage proofs for ${slots.length} slots`);
   }
   return proof;
-}
-
-/**
- * The root a Merkle-Patricia proof starts from: the hash of its first node,
- * which is the root node itself. Null for a proof with no first node, or one
- * that isn't bytes. A proof of block N's state starts from N's state root;
- * one that doesn't is a proof of some other state, and can only revert.
- */
-export function proofRoot(nodes: readonly string[]): Hex | null {
-  const first = nodes[0];
-  return typeof first === "string" && /^0x(?:[0-9a-fA-F]{2})+$/.test(first) ? keccak256(first.toLowerCase() as Hex) : null;
-}
-
-/**
- * The storage root an account proof ends at, read from the proof alone: its
- * last node is the account's leaf, `[path, rlp([nonce, balance, storageRoot,
- * codeHash])]` (a secure trie's keys are all 32 bytes, so a value is only
- * ever in a leaf). Null when the last node is no such leaf, as in a proof
- * that the account is absent. Nothing here checks that the leaf is on a path
- * from any root: that is the registry's job, on chain. It is for tying a
- * proof's two halves together before anyone pays to send them — the storage
- * proof must start from this root — the way a proof's first node must hash
- * to its block's state root.
- */
-export function accountProofStorageRoot(accountProof: readonly string[]): Hex | null {
-  const last = accountProof.at(-1);
-  if (typeof last !== "string" || !/^0x(?:[0-9a-fA-F]{2})+$/.test(last)) return null;
-  try {
-    const leaf = fromRlp(last as Hex, "hex");
-    if (!Array.isArray(leaf) || leaf.length !== 2 || typeof leaf[1] !== "string") return null;
-    const account = fromRlp(leaf[1] as Hex, "hex");
-    if (!Array.isArray(account) || account.length !== 4 || typeof account[2] !== "string" || account[2].length !== 66) return null;
-    return account[2].toLowerCase() as Hex;
-  } catch {
-    return null;
-  }
 }
 
 /**

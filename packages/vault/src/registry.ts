@@ -41,16 +41,12 @@ import { decodeEventLog, decodeFunctionResult, encodeAbiParameters, encodeFuncti
 import type { Address, Hex } from "@spdex/core";
 import {
   CONTRACTS,
-  HeaderHashMismatchError,
   Multicall3Reader,
-  checkedHeaderOf,
   getProof,
-  parseAccountProof,
   readCheckedHeader,
   type AccountProof,
   type CheckedHeader,
   type JsonRpc,
-  type RpcBlockHeader,
 } from "@spdex/chain";
 import { MAINNET_REGISTRY, REGISTRY_ABI, REGISTRY_LIMITS, SPX_TOKEN } from "./artifacts.js";
 // index.ts re-exports this file; these are only ever called, never used while the modules load.
@@ -262,164 +258,6 @@ function assembleProof(holder: Address, header: CheckedHeader, proof: AccountPro
 }
 
 // ─── A proof pasted from another service ──────────────────────────────────────
-
-/** One JSON-RPC request, and its body exactly as it is to be sent. */
-export interface ProofRequest {
-  method: "eth_getBlockByNumber" | "eth_getProof";
-  params: unknown[];
-  /** The request as a JSON-RPC body, for `curl --data`. */
-  body: string;
-}
-
-/**
- * The two requests to run against another network service, by hand, when the
- * person's own refuses `eth_getProof`: the block, and SPX's proof of
- * `holder`'s balance at it. `blockNumber` should come from the person's own
- * service (its `finalized` block), so that the pasted answer can be checked
- * against it. The app shows these; it never sends them anywhere itself.
- */
-export function proofRequests(holder: Address, blockNumber: bigint): ProofRequest[] {
-  const block = hexQuantity(blockNumber);
-  const requests: Omit<ProofRequest, "body">[] = [
-    { method: "eth_getBlockByNumber", params: [block, false] },
-    { method: "eth_getProof", params: [SPX_TOKEN, [spxBalanceSlot(holder)], block] },
-  ];
-  return requests.map((request, i) => ({
-    ...request,
-    body: JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: request.method, params: request.params }),
-  }));
-}
-
-/** What a person pasted: a block and a proof, for `holder`, not yet checked against anything. */
-export interface PastedProof {
-  holder: Address;
-  block: RpcBlockHeader;
-  proof: AccountProof;
-}
-
-/** Text that isn't the two answers `proofRequests` asks for. */
-export class PastedProofError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "PastedProofError";
-  }
-}
-
-/**
- * The block and the proof in pasted text, for `holder`: the two answers to
- * `proofRequests`, as JSON — whole JSON-RPC responses or just their results,
- * one after the other or in an array, in either order. Each is told by its
- * shape (a block has a `stateRoot` and a `hash`; a proof an `accountProof`).
- * Throws `PastedProofError`, in words for the person, when it can't find
- * exactly one of each. Checks nothing else: `checkPastedProof` does.
- */
-export function parsePastedProof(text: string, holder: Address): PastedProof {
-  let values: unknown[];
-  try {
-    values = splitJsonValues(text);
-  } catch {
-    throw new PastedProofError("the pasted text isn't JSON: paste the two answers exactly as the service gave them");
-  }
-  const found = values.flatMap((value) => (Array.isArray(value) ? value : [value])).map(resultOf);
-  const blocks = found.filter(isBlock);
-  const proofs = found.map(parseAccountProof).filter((proof): proof is AccountProof => proof !== null);
-  if (found.some((value) => value === null)) throw new PastedProofError("one of the pasted answers is an error, not a result: run that request again");
-  if (blocks.length !== 1) throw new PastedProofError(blocks.length === 0 ? "the pasted text has no block in it" : "the pasted text has more than one block in it");
-  if (proofs.length !== 1) throw new PastedProofError(proofs.length === 0 ? "the pasted text has no proof in it" : "the pasted text has more than one proof in it");
-  return { holder: lower(holder), block: blocks[0]!, proof: proofs[0]! };
-}
-
-/**
- * A pasted proof, checked before anything is offered for signing:
- *
- * - the pasted block's header, rebuilt, hashes to the hash it states;
- * - the person's own network service has that same hash at that height
- *   (`eth_getBlockByNumber`): the other service is believed about nothing
- *   the person's own can't confirm;
- * - the block is a past one, recent enough for the registry to check (the
- *   last 8,191 by the time it lands);
- * - the proof is SPX's, of this holder's balance slot, from that block's state
- *   root, and shows at least `MIN_SPX`.
- *
- * Throws, in words for the person, at the first that fails; returns the same
- * proof `buildHolderProof` would.
- */
-export async function checkPastedProof(rpc: JsonRpc, pasted: PastedProof): Promise<HolderProof> {
-  let header: CheckedHeader;
-  try {
-    header = checkedHeaderOf(pasted.block);
-  } catch (error) {
-    if (error instanceof HeaderHashMismatchError) throw new PastedProofError(
-        "the pasted block's header doesn't hash to the hash it states: paste the answer whole, or, if it was, Ethereum's blocks have changed in a way this copy of spDEX doesn't know",
-      );
-    throw new PastedProofError(`the pasted block can't be read: ${messageOf(error)}`);
-  }
-  const head = BigInt((await rpc("eth_blockNumber", [])) as string);
-  // The registry looks the hash up in the block that includes the proof, at
-  // the earliest the next one: it must still be within the last 8,191 then.
-  if (!withinReach(head, header.number)) {
-    throw new PastedProofError(
-      header.number > head
-        ? `the pasted block, ${header.number}, is newer than your network service's newest, ${head}`
-        : `the pasted block, ${header.number}, is too old: the registry can check only the last ${PROOF_HISTORY_BLOCKS} blocks`,
-    );
-  }
-  const own = (await rpc("eth_getBlockByNumber", [hexQuantity(header.number), false])) as { hash?: unknown } | null;
-  if (own === null || typeof own.hash !== "string") throw new PastedProofError(`your network service has no block ${header.number}`);
-  if (own.hash.toLowerCase() !== header.hash) {
-    throw new PastedProofError(`the pasted block isn't the block ${header.number} your network service has: its hash is another`);
-  }
-  try {
-    return assembleProof(pasted.holder, header, pasted.proof);
-  } catch (error) {
-    if (error instanceof HoldingBelowMinimumError) throw error;
-    throw new PastedProofError(messageOf(error));
-  }
-}
-
-/** The values in text holding one or more JSON values, one after another. Throws for anything else. */
-function splitJsonValues(text: string): unknown[] {
-  const values: unknown[] = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (c === "\\") escaped = true;
-      else if (c === '"') inString = false;
-      continue;
-    }
-    if (c === '"') {
-      if (depth === 0) throw new SyntaxError("a bare string");
-      inString = true;
-    } else if (c === "{" || c === "[") {
-      if (depth === 0) start = i;
-      depth += 1;
-    } else if (c === "}" || c === "]") {
-      depth -= 1;
-      if (depth < 0) throw new SyntaxError("unbalanced");
-      if (depth === 0) values.push(JSON.parse(text.slice(start, i + 1)));
-    } else if (depth === 0 && !/\s/.test(c)) {
-      throw new SyntaxError("text between values");
-    }
-  }
-  if (depth !== 0 || inString || values.length === 0) throw new SyntaxError("incomplete");
-  return values;
-}
-
-/** A JSON-RPC response's result, or the value itself when it isn't a response; null for an error response. */
-function resultOf(value: unknown): unknown {
-  if (typeof value !== "object" || value === null) return value;
-  const v = value as Record<string, unknown>;
-  if ("jsonrpc" in v || "id" in v) return "error" in v ? null : v["result"];
-  return value;
-}
-
-const isBlock = (value: unknown): value is RpcBlockHeader =>
-  typeof value === "object" && value !== null && typeof (value as RpcBlockHeader).stateRoot === "string" && typeof (value as RpcBlockHeader).hash === "string";
 
 // ─── Sending a proof ──────────────────────────────────────────────────────────
 
@@ -637,26 +475,6 @@ async function codeAt(rpc: JsonRpc, address: Address, block: Hex | "latest"): Pr
     return typeof code === "string" && /^0x[0-9a-fA-F]*$/.test(code) ? code : null;
   } catch {
     return null;
-  }
-}
-
-/**
- * Why a read status isn't eligible, in plain words for the panel and the
- * keeper's log; null when it is eligible or the reason is unknown.
- */
-export function holderReasonText(status: HolderStatus): string | null {
-  if (status.state !== "read") return null;
-  switch (status.reason) {
-    case "not-proven":
-      return "This address has never proven its SPX.";
-    case "lapsed":
-      return `Its proof lapsed on ${dateText(status.validUntil!)}; prove it again.`;
-    case "contract":
-      return "Only an ordinary account can be paid as a community keeper; this address is a contract.";
-    case "below-minimum":
-      return `It holds ${spxText(status.balance!)} of the ${spxText(MIN_SPX)} SPX it needs now.`;
-    default:
-      return null;
   }
 }
 

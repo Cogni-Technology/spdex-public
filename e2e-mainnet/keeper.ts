@@ -10,7 +10,7 @@
  * and `maxSends` in the run, and refuses any other, and the keeper's own rule
  * (`assertKeeperMaySign`) that it signs nothing but a batch to a listed
  * batcher (proving is off: `SPDEX_KEEPER_PROVE` is never set here, and the
- * holder agent is proven by `3-prove`). Each transaction is recorded in the
+ * holder agent is proven by `2-keeper`). Each transaction is recorded in the
  * budget from its signed bytes before it leaves, and settled at its real cost
  * once mined.
  *
@@ -25,8 +25,7 @@
  */
 
 import { transactionHash } from "../packages/chain/src/index.js";
-import { batchGasLimit } from "../packages/vault/src/index.js";
-import { keeperConfig, keeperTick, newKeeperState, type KeeperTickResult } from "../packages/vault/src/keeper.js";
+import { batchGasLimit, keeperConfig, keeperTick, newKeeperState, type KeeperTickResult } from "../packages/vault/src/keeper.js";
 import { assertRoom, reserve } from "./budget.js";
 import { rpc, settings } from "./chain.js";
 import { currentRun, feeRateCap } from "./settings.js";

@@ -9,7 +9,6 @@ import {
   MAINNET_DEPLOYMENT,
   MAINNET_REGISTRY,
   SPX_TOKEN,
-  V1_MAINNET_FACTORY,
   factoryAddress,
   readHolderStatus,
   type HolderStatus,
@@ -29,17 +28,10 @@ export const settings = smokeSettings();
 export const FACTORY = factoryAddress(MAINNET_DEPLOYMENT).toLowerCase() as Hex;
 export const BATCHER = MAINNET_BATCHER.toLowerCase() as Hex;
 export const REGISTRY = MAINNET_REGISTRY.toLowerCase() as Hex;
-/** v1's factory: no run creates a vault there any more, but a vault an earlier run left open there is still closed. */
-export const V1_FACTORY = V1_MAINNET_FACTORY.toLowerCase() as Hex;
 /** Every release's factory, oldest first (`DEPLOYMENTS`): whose vaults a clean-up and the sweep look through. */
 export const FACTORIES: readonly Hex[] = DEPLOYMENTS.map((d) => d.factory.toLowerCase() as Hex);
 export const WETH = MAINNET_DEPLOYMENT.weth.toLowerCase() as Hex;
 export const SPX = SPX_TOKEN.toLowerCase() as Hex;
-/** Uniswap v2's Router02 and v3's SwapRouter02: the two venues' only targets (modules/venue-uniswap-v*). */
-export const ROUTERS: readonly Hex[] = ["0x7a250d5630b4cf539739df2c5dacb4c659f2488d", "0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45"];
-/** Uniswap's Permit2: no transaction of this suite goes there (a tip through it needs typed data, which the wallet refuses). */
-export const PERMIT2 = "0x000000000022d473030f116ddee9f6b43ac78ba3" as Hex;
-
 export const rpc = smokeRpc(settings.rpcUrl);
 
 const word = (hex: string) => hex.replace(/^0x/, "").toLowerCase().padStart(64, "0");
@@ -72,11 +64,6 @@ export async function vaultFactoryOf(address: string): Promise<Hex | null> {
     if (BigInt(raw) === 1n) return factory;
   }
   return null;
-}
-
-/** Whether a factory of any release vouches for `address` as one of its vaults. */
-export async function isVault(address: string): Promise<boolean> {
-  return (await vaultFactoryOf(address)) !== null;
 }
 
 /** The registry's `validUntil(holder)`: until when, inclusive, its proof is valid; 0 when it never proved. Throws on an answer that isn't a word. */

@@ -9,7 +9,7 @@
 
 import { TOPICS } from "@spdex/chain";
 import type { SimLog } from "@spdex/chain";
-import { PERMIT2_ADDRESS, type Address, type Hex } from "@spdex/core";
+import type { Address, Hex } from "@spdex/core";
 
 /** Left-pad an address into a 32-byte topic. */
 export function addressTopic(address: Address): Hex {
@@ -44,45 +44,6 @@ export function approvalLog(
     address: token.toLowerCase() as Address,
     topics: [TOPICS.approval, addressTopic(owner), addressTopic(spender)],
     data: uint256Data(amount),
-  };
-}
-
-/** A uint48 word for an expiration or a nonce; the largest by default, as a drainer would ask. */
-const uint48 = (value: bigint) => value.toString(16).padStart(64, "0");
-
-/**
- * Permit2's own `Approval(owner, token, spender, amount, expiration)`: what
- * `Permit2.approve` logs when it sets an allowance inside Permit2. The layout
- * is the one a real Permit2 logs on the fork (see
- * packages/guard/test/integration/permit2-effects.test.ts).
- */
-export function permit2ApprovalLog(
-  owner: Address,
-  token: Address,
-  spender: Address,
-  amount: bigint,
-  expiration: bigint = (1n << 48n) - 1n,
-): SimLog {
-  return {
-    address: PERMIT2_ADDRESS,
-    topics: [TOPICS.permit2Approval, addressTopic(owner), addressTopic(token), addressTopic(spender)],
-    data: `${uint256Data(amount)}${uint48(expiration)}` as Hex,
-  };
-}
-
-/** Permit2's `Permit(owner, token, spender, amount, expiration, nonce)`: an allowance set from a signature. */
-export function permit2PermitLog(
-  owner: Address,
-  token: Address,
-  spender: Address,
-  amount: bigint,
-  expiration: bigint = (1n << 48n) - 1n,
-  nonce = 0n,
-): SimLog {
-  return {
-    address: PERMIT2_ADDRESS,
-    topics: [TOPICS.permit2Permit, addressTopic(owner), addressTopic(token), addressTopic(spender)],
-    data: `${uint256Data(amount)}${uint48(expiration)}${uint48(nonce)}` as Hex,
   };
 }
 

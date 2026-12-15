@@ -1,626 +1,119 @@
 # Architecture
 
-spDEX is a **host** plus **modules**. The host owns the four things that must
-not be delegated — the signer, the network, storage and the screen — and
-treats everything else as a module the user chooses. What each part defends
-against is `docs/THREAT-MODEL.md`; this page is where things live and how they
-fit.
+spDEX is one static page and a set of contracts nobody controls. The page makes,
+shows, tops up, buys for and closes auto-buy vaults. The contracts hold the
+money and enforce the plan. What each part defends against is
+`docs/THREAT-MODEL.md`; this page is where things live and how they fit.
 
 ## The shape
 
 ```
-                    apps/web  (Vite SPA, no backend)
-                        │
-              ┌─────────┴─────────┐
-              │                   │
-        packages/router     packages/config
-        split routing       SpdexConfig + migrations
-              │                   │
-              └─────────┬─────────┘
-                        │
-                  packages/host
-        capability broker · kind table · runtimes
-                        │
-        ┌───────────────┼───────────────┐
-        │               │               │
-  runtimes/native  runtimes/quickjs   modules/
-   (fast path)      (sandbox)        Uniswap v2 and v3
-                                     venues, tip list,
-                                     tracker, scheduler
-        │               │               │
-        └───────────────┴───────────────┘
-                        │
-                  packages/guard          ← every plan passes here
-              static → simulate → oracle
-                        │
-                  packages/chain
-             viem · Multicall3 · eth_simulateV1
-                        │
-                   the user's RPC  (+ a second opinion, when one is set:
-                                    every test-run on both, compared)
+   apps/web (static page)                 a keeper (software anyone may run)
+        │                                        │
+   packages/guard                         packages/vault/src/keeper*.ts
+   checks every transaction               signs only what assertKeeperMaySign allows
+        │                                        │
+   the person's wallet                    the keeper's own key
+        │                                        │
+        └──────────────► Ethereum ◄──────────────┘
+              factory → vaults → Uniswap
+              batcher, SPX holder registry
 ```
 
-`packages/core` sits under all of it: types and zod schemas, including the
-`TxPlan` and `SwapIntent` everything else is phrased in.
-
-`packages/vault` sits beside `chain`, outside the module path: the contracts
-spDEX ships (the auto-buy vault, its factory, the batcher and the SPX holder
-registry), the TypeScript generated from them, the buy fee (`fee.ts`),
-building and checking a holder's proof (`registry.ts`), and the keeper and its
-report, which the app never imports. It is host code, not a module, for the
-reason routing is: it decides where money goes. `docker/keeper` packages the
-keeper for operators.
-
-## The five rules the shape enforces
-
-**1. Modules propose; the host performs.** A module returns approvals, calls
-and what it claims the user will receive, and never touches a signer, a
-socket, storage or the DOM. In the QuickJS sandbox they are unreachable.
-Natively they are reachable, so there the rule holds because the same source
-must also run in the sandbox, where reaching for them fails. If widening
-`VenueContext` seems necessary to let a module do something directly, that is
-the bug.
-
-**2. Modules do not author intent.** The host builds the `SwapIntent` from
-what the user was shown and attaches it to the plan, so a module can't propose
-a plan whose promise differs from the one on screen: closed by construction,
-not by a check.
-
-**3. Every plan reaches the signer through the Guard**, native runtime
-included. A first-party module runs faster and is trusted exactly as much as a
-stranger's.
-
-**4. Routing is host-side.** It decides where the user's money goes, so it is
-audited once in the trusted core rather than left for each venue to influence.
-
-**5. The capability broker is additive-only.** Add capabilities; never change
-an existing signature. A module written for an earlier host API must still
-load on a later one.
-
-## Why two runtimes
-
-`native` runs a first-party module as ordinary JavaScript; `quickjs` runs the
-*same source text* in a WASM sandbox. Both marshal through the same JSON wire
-types, so a module that keeps the rules in `docs/WRITING-MODULES.md` behaves
-the same in either. One that reads the clock, randomness or the page's
-globals works natively and fails in the sandbox.
-
-The `parity` gate runs fixture modules covering every kind, honest and
-hostile, both ways, and requires byte-identical output and identical
-refusals. It doesn't run the shipped modules: each compares itself across the
-runtimes in its own tests (whole outputs for the tip list, tracker and
-scheduler in `unit`; pool discovery and quotes for the venues in
-`integration`), never `buildCalls`, whose output is what gets signed. A drift
-there fails no test; what stands there is the Guard, which judges the built
-plan the same way whichever runtime made it. `strictSandbox` in the config
-routes everything through QuickJS, so a user can check the claim on their own
-machine.
-
-## Native ether
-
-Uniswap v2 and v3 pools are always ERC-20 pairs, so every "ETH" pool is WETH.
-Ether needs no pools of its own, only another router entry point, so the wrap
-happens inside the swap:
-
-| Direction | Uniswap v2 | Uniswap v3 |
-|---|---|---|
-| ETH in | `swapExactETHForTokens`, value attached | `exactInputSingle` unchanged, value attached — SwapRouter02 wraps its own balance |
-| ETH out | `swapExactTokensForETH` | `multicall([exactInputSingle → router, unwrapWETH9 → user])` |
-
-`WireBuildParams` carries optional `nativeIn`/`nativeOut` flags. A module that
-ignores them builds the wrapped path and *fails the Guard*, because the intent
-says ether and the simulation shows WETH: loudly wrong, never silently.
-
-The Guard has no native special case: `eth_simulateV1` with `traceTransfers`
-reports ether as a Transfer log from `0xeeee…eeee`, the pseudo-address the
-intent uses, and traces internal transfers, which makes the v3
-unwrap-and-forward path verifiable. The oracle prices ether as WETH (no pool
-is keyed on `0xeeee…eeee`, so asking for one would silently skip the
-cross-check on every ether swap). That is exact: WETH redeems 1:1 at 18
-decimals, and ether against WETH is one token against itself, with no market
-and so no opinion.
-
-The intent names what the *user* chose, while discovery, quoting and routing
-run on `tradedAs(token)`, the ERC-20 the pools hold. **Max** holds back a
-hundredth of an ether, so there is something left to sign with.
-
-## Second opinion
-
-A test-run is one network service's answer. A **second opinion**
-(`guard.secondOpinion.url`, Settings → Safety) is a second service that
-test-runs every transaction too, so faking a test-run takes both. What it
-stops and what it doesn't: `docs/THREAT-MODEL.md`, "A second opinion".
-
-**Where it sits.** `packages/guard/src/second-opinion.ts`:
-`SecondOpinionPair` holds the two services and the header they last agreed
-on; `pair.provider(primary)` wraps any `SimulationProvider` as an
-`AgreeingSimulationProvider`; `applySecondOpinion` is the last step of every
-check that simulates. The Engine (`apps/web/src/lib/engine.ts`) wraps every
-Guard it builds that simulates (`Guard`, `TipGuard`, the `Guard` inside
-`ScheduledBuyGuard`, the lazily built `VaultGuard`, `prove` included); only
-the preview Guard, which simulates nothing, has none. A structural red-team
-test reads `engine.ts` and fails on a Guard class it doesn't know. The same
-address twice, after normalising, is ignored, and the strip says it doesn't
-count.
-
-**A check** agrees on a block, then test-runs on it; the steps, what is
-compared and why each outcome is what it is: `docs/THREAT-MODEL.md`, "A second
-opinion". In code: heads still more than `MAX_HEAD_GAP` (1) apart after the
-retries are `heads`; an agreed header serves one quote's legs for 4 s; the
-request names the block by hash (EIP-1898) and pins the next (number + 1,
-time + 12 s, the agreed gas limit, zero fee recipient, randomness and base
-fee), with an explicit gas limit per call (a vault batch's own, otherwise at
-most 16,777,216); ether changes come from `traceTransfers`. The result is
-`agrees`; a *reverted* outcome (`second opinion disagrees: …`, refused on
-every path before `applySecondOpinion` names it `SECOND_OPINION_DISAGREES`);
-`unavailable`, the second service failing (`SECOND_OPINION_BUDGET_MS`, 12 s a
-check, included), which turns `verified` into `unverified` with
-`SECOND_OPINION_UNAVAILABLE`; or `uncompared`, the main service failing first,
-which passes only as `SIMULATION_UNAVAILABLE` with `detail.failure`. Reasons
-are fixed phrases, never a service's error text, which could carry its key.
-
-**In the app.** The setting is saved only after `testSecondOpinion` passes
-(the configured chain, then a 1-wei ether transfer from a state-overridden
-account, test-run on both, which must match). The status panel's SAFETY row
-says whether checks run on 2 services. A scheduled buy left unverified is
-skipped; a vault or Permit2 refusal it causes says the transaction waits until
-both agree. Typed money is sized from rates both services agree on to within
-1%, or from the main service alone when the second doesn't answer
-(`lib/money/rates.ts`, the Engine's `secondOpinionRates`).
-
-## Features, and what they map to
-
-`packages/config/src/features.ts` holds the only mapping from a named
-capability to the config changes it implies. A feature is a module plus
-settings; the Features dialog edits features, the Expert view edits the config
-directly, and both write the same object. No feature exists that config can't
-express, since it would be a second source of truth. The catalogue shows which
-features are modules (the module id) and which are host settings.
-
-Amounts in money, Your activity, the finality badge, Welcome, Your stack, the
-card, Collective DCA and Trust and exits are not features: no toggle, no
-config. Each reads only when on screen or opened, or is a preference this
-browser keeps (currency, number style, a hidden Welcome, a stack goal,
-notifications), which in the config would mark it customised and add noise to
-every shared link.
-
-## Tip splits
-
-- **`modules/tiplist-spx-community`**, a `tiplist` module answering "who can I
-  tip?", with *no capabilities and no contracts*. It holds real entries only.
-  Today that is one, spDEX's own donation vault (`kind: "builder"`), never
-  pre-selected like every entry, which the host names from
-  `SPDEX_DONATION_ADDRESS` (`@spdex/core`), so the picker calls it "spDEX's
-  own" whatever a list says.
-- **`apps/web/src/lib/tips.ts`**: each share comes from the balance the swap
-  *actually delivered*, never the quote, so a tip never comes out of the
-  user's slippage.
-- **`packages/guard/src/tips.ts`**: a Guard path of its own, because a tip is
-  a different action from a swap and needs its own proof, not an exemption.
-
-Tips go out after the swap settles. One recipient is one ERC-20 transfer. Two
-or more are one transaction through Uniswap's Permit2, in the order
-`apps/web/src/lib/tipFlow.ts` follows:
-
-1. **Permit2 is checked.** Its code must hash to `PERMIT2_CODE_HASH`
-   (`packages/core/src/tips.ts`), Ethereum's (Permit2 bakes in its chain id);
-   anywhere else, or unreadable, tips go as separate transfers.
-2. **The standing permission, if short.** Permit2's allowance on the token is
-   read (unreadable counts as short). The permission is built as its own plan
-   (`TipPermissionPlan`, `approve(PERMIT2, max)`) and checked by the Guard now,
-   test-run, before any signature; a refusal means separate transfers, with
-   nothing asked of the wallet.
-3. **The signature.** A random unused nonce (a random word and bit of the
-   nonce bitmap, read first) and a deadline twenty minutes out. Before
-   `eth_signTypedData_v4`, the Guard compares the exact string the wallet will
-   get with `permit2BatchTypedDataJson` of the intent, byte for byte. The
-   permit names the user as spender. A wallet that can't sign typed data gets
-   separate transfers; a person who declines gets no tips.
-4. **The permission is asked for**, when step 2 found it short, saying it is
-   unlimited and standing until revoked. Declined, the tips go as separate
-   transfers, and the result says the signature moves nothing by itself.
-5. **The transaction.** `permitTransferFrom` to every recipient, encoded by
-   the core function the Guard re-encodes with, checked byte for byte,
-   simulated, and sent through the ordinary submitter, private sending
-   included. One whose simulation only reverts (an account whose own code
-   answers for its signatures, such as an EIP-7702 delegation), or whose
-   signature expired meanwhile, falls back to separate transfers; any other
-   refusal stands.
-
-The signature comes first because it costs nothing and shows whether the
-wallet can sign typed data before any standing permission is asked for. A
-wallet that can't sign, or an account the batch reverts for, gets transfers
-for the rest of the session, and the Tip row says so. Every prompt, tips
-included, is numbered in one count ("step 3 of 5"). What the signature and
-the permission expose, and what Revoke does: `docs/THREAT-MODEL.md`.
-
-No contract of spDEX's is involved: Permit2 is deployed and has no owner. Its
-standing permission is listed with **Revoke** in Settings → Tips, and it is
-why the swap Guard refuses any plan that calls or approves Permit2
-(`PERMIT2_TARGET`) and reads Permit2's own `Approval` and `Permit` events as
-approvals in every simulation. Batching saves prompts, not gas: on the fork a
-batch for two measured about 159,000 gas against 150,000 for two transfers,
-and for five about 275,000 against 375,000. A random nonce word costs about
-20,000 gas more than a sequential one, and needs no record of past nonces in
-the browser.
-
-### The tip registry: who can be picked, and who is paid
-
-Three sources name an address; none is trusted for more than naming it. The
-attacks each check answers (address poisoning, ENS, a bad default in an
-update) are in `docs/THREAT-MODEL.md`.
-
-- **The shipped list** (`modules/tiplist-spx-community/module.js`): `id`,
-  `label`, `handle`, `address` (EIP-55), `ens` (shown, never resolved), `note`,
-  `proof` (an https link to the person's own post; never fetched), `kind`,
-  `listed`, and an optional `claim`, an EIP-191 signature over `"spDEX tip
-  list: <address> is <handle>, <yyyy-mm>"`, shown as SIGNED only when it
-  recovers the address. The module's header has the listing checklist; its
-  tests hold every entry to `tipListProblems` (`packages/chain/src/tipList.ts`;
-  the donation vault is `rules.own`) and every id to its first address in the
-  append-only `shipped-ids.json`. An entry is retired (`retired: "why"`,
-  `replacedBy`), never edited, and a recipient from a retired entry is skipped
-  until the person keeps it (`keptRetired`) or switches. The page refuses a
-  list only for a repeated id, and reads the shipped lists once there is a
-  network service, tips on or off. The fields are optional on the wire
-  (`WireTipCandidateSchema`), so an older module still loads.
-- **The test entries** (`modules/tiplist-dev-fixtures`): anvil's accounts #1
-  to #3, offered only on `PLACEHOLDER_CHAINS` (the fork, 690069, 31337). Off
-  those, the public test mnemonic's twenty accounts (`PUBLIC_DEV_ACCOUNTS`,
-  `packages/core/src/devAccounts.ts`) are skipped by the host and refused by
-  the Guard.
-- **"My tip list"** (`apps/web/src/lib/tiplist/store.ts`): localStorage
-  `spdex.tiplist.v1`, not the config; up to 50 addresses with a private name,
-  added by address or by ENS name, resolved through the person's own service
-  only (`packages/chain/src/ens.ts`: no CCIP-Read, no wildcard parents) and
-  saved as the address. Checks before saving are in `tiplist/contracts.ts`,
-  `tiplist/checks.ts` and, with a second opinion, `tiplist/lookup.ts`. It
-  exports and imports as `spdex-tip-list.json`; a chosen saved address goes
-  into the config as "My tip list", never with its private name.
-
-**Who is paid** is one function, `tippableRecipients`
-(`apps/web/src/lib/tiplist/checks.ts`); the transfers (`tipTransfersFor`), the
-counts, the summary card and the Tip row all take its answer, never
-`config.tips`. It skips a recipient neither listed nor `confirmed`, a retired
-entry not kept since, a public test account off a test network, a known
-contract, and the connected account; a skipped share is not sent and not
-spread over the others. Tags (LISTED, MINE, UNLISTED, RETIRED) come from
-matching the address against the lists, never from what a config says about
-itself. The first tip to an address the list doesn't vouch for waits on the
-Tip row for **Tip this address**. When storage holds no list yet,
-`migrateTipList` stamps the recipients already in the config confirmed, once;
-a list storage can't read, or one saved by a newer build, is never written
-over.
-
-The Guard relies on none of it. `tipIntentViolations` refuses, as
-`TIP_MALFORMED` with a `detail.reason`, a transfer to the tipped token
-(`token-contract`), Permit2 (`permit2`), `0x…dEaD` (`burn`), a public
-development account off a test network (`public-dev-account`), and any
-contract the host passes in `refuseRecipients` (`known-contract`: the listed
-tokens, every listed release's vault factory, batcher and implementation, the
-SPX holder registry, the venues' contracts). Refusal only, so it narrows what
-passes and never widens it (`packages/guard/test/redteam/tips.test.ts`,
-`tips-permit2.test.ts`).
-
-## Pool statistics
-
-A module may only call contracts its manifest declares, and a pool's address
-isn't known until a factory returns it. The way through: **the broker checks
-a call's target, not its arguments**. `balanceOf(pool)` is a call to the
-*token*, whose address is fixed, with the pool as a parameter. So
-`modules/tracker-pool-stats` reads the true balance any pool holds while
-declaring three token contracts and nothing else, and the broker needed no
-change. A pool holding a token the tracker didn't declare comes back
-`supported: false`, never a fabricated zero, which would look like an empty
-pool.
-
-Three sources meet in `apps/web/src/lib/stats.ts`, kept apart: the
-**tracker** reports balances, sandboxed and untrusted; the **host** reads
-volume from Swap logs, because `eth_getLogs` is a far larger surface than a
-batched `eth_call` and no module capability; the **oracle** prices it, with
-the same time-weighted feed the Guard cross-checks swaps against. None of it
-is in the path of a signature, so every figure degrades to *unknown*, never
-zero, including when an endpoint caps log queries: the reader steps the
-window down until one is accepted, and the column says which period it
-covers.
-
-## Money
-
-Money is how an amount is typed and how a figure is shown, nothing more. What
-is quoted, saved, checked and signed is always a token amount: the Guard never
-sees a currency, a plan's config keeps `amountPerBuy` in base units, and no
-rate ever refuses or changes a plan. What a wrong rate can and can't do:
-`docs/THREAT-MODEL.md`.
-
-**Two rates, both read through the person's network service.**
-
-- **Dollars**: spDEX's 10-minute average in USDC (`Engine.usdRates`), the same
-  oracle instance the Guard uses. Ether is priced as WETH, and USDC counts as
-  exactly one dollar; a note says when Chainlink's USDC/USD is more than 1%
-  away.
-- **The other 16 currencies**: Chainlink's dollar price of each
-  (`packages/chain/src/fx.ts`; proxies in `CHAINLINK_FEEDS`, `constants.ts`,
-  whose `description()` and `decimals()` the fork integration test re-reads).
-  All 16 and USDC/USD come back from one Multicall3 `aggregate3` call, the
-  same whatever currency the person chose, so the request says nothing about
-  where they are and switching currency reads nothing. Currencies with no feed
-  on Ethereum (INR, HKD, SEK, NOK, PLN, ZAR) aren't offered.
-- **An answer is unknown** when its call failed, it is zero or less, it was
-  never updated, its decimals differ from the table (read in the same call, so
-  a repointed proxy can't scale amounts by 10¹⁰), it is older than
-  `FX_MAX_AGE_SECONDS` (432,000 seconds, five days: a weekend's 49-hour
-  market close, a 24-hour heartbeat and a holiday) by chain time, or it is
-  outside 0.2× to 5× of its answer at `FX_REFERENCE_BLOCK`, refreshed at each
-  release.
-
-**When they are read** (`apps/web/src/lib/money/rates.ts`): only when
-something on screen needs them, then dollars every 5 minutes and currencies
-every 15 while the tab is visible and something still needs them. A failed
-refresh keeps the last answer for display for up to 30 minutes and retries
-after a minute. Rates belong to the service that answered them; a new service
-drops them.
-
-**Sizing, the part that moves money** (`lib/money/resolve.ts`,
-`lib/money/convert.ts`). Integer arithmetic with one division, rounded down,
-then cut to six significant digits (`floorSignificant`), so the amount signed
-is one a person can read back: $20 at 2,451.31 USDC per ETH is 0.0081589 ETH,
-a vector the unit tests pin.
-
-- **Frozen.** A money amount is sized against one set of rates and kept with
-  them. No re-render or background refresh sizes it again; a newer price is
-  offered ("Newer price from 14:07 · Use it"), never applied.
-- **Fresh, or no button.** Get price and Start are enabled only while the
-  dollar price it was sized with is at most 5 minutes old by the tab's own
-  `performance.now()`, and the tab hasn't been hidden since. Otherwise the
-  field offers "Use the price now" and shows the new token amount first.
-- **Bound to its currency.** An amount in euros needs a valid euro answer from
-  the same read, or it is refused; it is never sized as dollars. A "≈" figure
-  may fall back to dollars, with a note; sizing never does.
-- **Token first.** Confirm lines lead with the token amount and name the money
-  typed and when its price was read ("You pay 0.0081589 ETH ($20.00 at
-  14:02)"), never echoing it back through the same rate. A change to the
-  resolved amount clears a quote on screen.
-- **Kept current, within a budget** (`lib/quoteRefresh.ts`). A One-time price
-  on screen is asked again every 30 seconds while the tab is visible, at most
-  ten times after someone asked, and not after a refresh that brought no
-  price (each price is about eight requests, perhaps on the built-in key every
-  visitor shares); once they stop, or while a banner asks, Refresh price
-  appears. The old price and its Swap stay until the new one lands. A refresh
-  never runs during a swap, over its result or an error, and never sizes a
-  money amount again.
-- **No repricing.** A plan typed as $20 saves the token amount and spends
-  exactly that at every buy; the form says so before Start, and that paying
-  with USDC is how to spend the same dollars each time.
-
-**Parsing** (`lib/money/parse.ts`, `parseDecimal`). No amount is read as a
-different one than the person meant: `0,5` from a comma-decimal keypad is
-never 5 ETH. The marks come from `Intl` for the person's number style, plus
-what keyboards actually type (a plain space for a narrow one, `'` for `’`).
-
-- Grouping is accepted only where it can't be misread (`10,000.5` pasted from
-  a balance). `1,500` or `1.500` alone is refused with a choice of its two
-  readings; a mark that doesn't fit the style is refused with a one-tap fix;
-  another currency's symbol is refused rather than guessed (`$` is also the
-  peso's).
-- A whole-number field (yen, won, rupiah, a plan's count) reads the format's
-  own group mark as grouping and offers any other mark only its whole-number
-  reading.
-- Arabic, Persian and Indic digits, and the Arabic decimal and group marks,
-  are read as typed; "Automatic" shows Latin digits.
-- Fields are written back with `formatAmountForField` (the locale's mark, no
-  grouping); `formatAmountExact` stays machine format for code.
-
-**Preferences** (`lib/money/prefs.ts`, `spdex.money.v1`). The currency, the
-number style and each field's unit belong to the browser, like the theme, and
-never enter the config, an export or a share link. A fresh browser starts in
-the currency of the first language tag that names a region (`es-AR` → pesos;
-a bare `es` means dollars), in that currency's unit rather than ETH. The token
-amount is always shown under it.
-
-No price chart, price history, value of anyone's holdings or average cost. The
-ticker's "% to flip" stays in dollars, the meme's own unit.
-
-## Records
-
-Your activity, the finality badge, Your stack and the "I bought" card are what
-this browser records and what it can show from the chain. Unknown is never
-zero in any of them.
-
-**What is recorded** (`apps/web/src/lib/records/store.ts`,
-`spdex.receipts.v1`): a swap once it settles, a partial one too
-(`ExecutionError` with legs done), with its tips; plan buys from the auto-buy
-ledger; vault buys from the chain. At most 1,000 swaps and tips, oldest
-dropped first with a note, written under one Web Lock (`spdex.receipts`),
-never over a record it can't read, and never in the config, an export or a
-share link.
-
-**Rows are the chain's account** (`lib/records/build.ts`, `attribution.ts`).
-A row's account is its first transaction's receipt `from`, read once and kept
-with the fee and the block; a row whose receipt can't be read has its wallet
-unknown and is left out of totals. Sold is the transaction's value for ether
-and `Transfer` logs from the account for tokens; bought is `Transfer` logs to
-it. Nothing comes from the quote.
-
-**Value at the time** (`lib/records/values.ts`): `twap-seen`, the rates this
-browser held when it saw the trade settle, if read at most 10 minutes
-earlier; else `chainlink-at-block`, only when the person presses "Fill in
-values from the chain" (Chainlink's answers at the trade's block, one
-Multicall3 `eth_call` per block, at most 200 per press, from a service that
-keeps old state). A trade that sold SPX stays blank (nothing on chain prices
-SPX at a past block), and a row of buy fees has empty sold and value cells,
-never 0. Each source keeps every currency's answer, so changing currency
-blanks nothing known.
-
-**Vault buys.** A buy whose fee went back to the owner (their **Trigger
-now**, or any call that named them, their own Help run batch included) has no
-buy fee. Only a buy the owner sent has a network fee, unknown until its
-receipt is read; one their own batch made is carried by that batch's row of
-buy fees received, which counts only other people's vaults
-(`feesEarnedFromOthers`). Each buy says who made it (`buyMaker`): the owner;
-someone else, with the fee back to the owner; a community keeper; or anyone,
-after the community window. An earlier test deployment buy (no window) gets
-no maker line rather than a guess.
-
-**Reads.** None until Your activity is opened, Your stack comes on screen, or
-Welcome waits for a first buy; then one receipt per transaction not yet cached
-and each vault plan's history, best effort.
-
-**The file and the statement.** The CSV (`lib/records/csv.ts`,
-`spdex-activity-v1`) is machine format, quoted per RFC 4180, with a leading
-`'` on any cell a spreadsheet would run as a formula. Its last four columns,
-after the first twenty, are `made_by` (`you`, `fee-returned-to-you`,
-`community-keeper`, `anyone-after-window`, or `keeper` for an earlier test
-deployment buy someone else made), `caller`, `fee_paid_to` and
-`due_since_utc`, blank when unknown or not a vault buy. What the file leaves
-out is said on screen and on the statement, never as a trailing row. The
-statement is a print-only container and `window.print()`: per-token totals,
-no averages, "Not tax advice".
-
-**Reminders** (`lib/reminders/`). A confirmed plan can go into a calendar as
-an `.ics` file (RFC 5545; no address, key or hash): one repeating event for a
-whole number of days, the next 48 buy times for an hourly plan, none under an
-hour and none for a vault. An open tab can notify when a buy falls due while
-it is hidden and, with its own box in Community keeping, when the connected
-wallet's proof has five days or less left (`lapse.ts`, from the panel's last
-read). Permission is asked only when a box is checked, and a notification has
-no icon, image or badge, any of which would be a fetch (`no-requests.test.ts`
-fails on one). No push service: Web Push needs an application server
-(rule 5).
-
-**Included → Final** (`lib/finality.ts`, `components/trust/FinalityBadge.tsx`).
-"Final" is the service's `eth_getBlockByNumber("finalized")`; a service that
-reports none leaves finality unknown. The receipt is polled every 12 seconds,
-one finalized-block read every 30 seconds serves the whole page, the block is
-read again at the end to notice a replacement, and after 45 minutes the badge
-stops and points to an explorer. On the local fork `finalized` is 64 blocks
-behind the head.
-
-**Your stack** (`lib/culture/stack.ts`). Holding is one `balanceOf`. Stacked
-is this browser's measured buys plus each vault's own `totalOut`, never vault
-logs, which a service may serve only in part. Put in is what was sold for SPX,
-valued where known ("for 20 of 23 buys"). The goal counts Holding. No value
-now, no gain or loss, no projection.
-
-**The card, and checking it** (`lib/culture/card.ts`, `receipt.ts`). The
-preview is JSX; the PNG is that mounted SVG drawn from a `data:` URL onto a
-1,200 × 675 canvas and saved through `lib/download.ts`. It shows the amount,
-the date, the network and the hash, never a price, and nothing its
-`#receipt=` view doesn't check, so not who made a vault's buy
-(`card.test.ts`).
-
-- A `#receipt=<chain>:<hash>` view trusts the card for nothing: it reads the
-  transaction through the viewer's own service and counts only SPX `Transfer`
-  logs, naming a vault only when a listed factory vouches for it (`isVault`).
-  What it counts as bought or tipped, and how that defeats a made-up card:
-  `docs/THREAT-MODEL.md`, "Sharing what you did: the CSV, the statement and
-  the card".
-- Tips: each tip record names its swap (`forSwap`) and counts the addresses
-  its receipt shows it paid (`recipients`). The card prints the count
-  ("Tipped 3 people") only when the tips went in one transaction, with that
-  hash beside the buy's, and the link carries both,
-  `#receipt=<chain>:<buy>+<tips>`; a failed tip transaction tipped nobody.
-- With no service chosen, the view says why it waits and reads nothing.
-
-**Addresses a file carries** (`lib/links.ts`). A card or calendar file
-outlives the tab, so its link is a build setting, `VITE_SPDEX_APP_URL`, never
-the address bar (a dev server, a shared gateway, a stranger's copy); unset,
-the file has no link and says so. Verify this build's `git clone` line and the
-two doc links Help run and Community keeping show come from
-`VITE_SPDEX_SOURCE_URL`, with `/blob/HEAD/<path>#<anchor>` appended, and are
-left out when it is unset.
-
-## Recurring buys
-
-A plan runs one of two ways. **Confirm each buy myself**, this section: the
-owner's wallet approves each buy, run by a tab. **Set and forget**: a vault on
-chain with no tab ("No contract anyone controls", below), sharing only the
-form and the list of plans. Each defence below, as an attack it stops, is in
-`docs/THREAT-MODEL.md`.
-
-A plan is set up in the Recurring tab of the **Buy SPX** tile and runs from
-its card in the **Auto-buys** tile (`apps/web/src/components/dca/`). Those
-screens display and ask, and never sign, send or check anything.
-`apps/web/src/lib/dca/useAutoBuy.ts`, the one React hook under `lib/`, wires
-the rest to the page: one `DcaRunner` per tab, built while auto-buy is on and
-rebuilt when the engine or the config changes, and each click turned into the
-one call it means.
-
-**The config holds the plan.** A plan in `dca.plans` says what to sell and
-buy, how much, how often, how many times, from when, and which way it runs.
-There is no "forever": the most it can spend, `amountPerBuy × maxBuys`, is
-known before it starts. Its only addresses are the two tokens and a vault
-plan's vault, a public fact; no account, key or history, which a shared link
-would leak. Every plan arriving from outside this browser arrives paused:
-`arrivePaused` runs inside `importConfig`, the one funnel a link and a pasted
-file share.
-
-**This browser holds the record** (`apps/web/src/lib/dca/ledger.ts`,
-localStorage): which wallet a plan buys for, which address signs, buys
-settled, budget committed, the last buy window used. An unreadable record is
-`"unavailable"`, never empty, and nothing buys until it reads. A missing one
-means the plan shows as not started here and doesn't buy (the Guard counts a
-missing record as a spent budget); starting the plan writes a fresh record,
-which only the owner can do.
-
-**The scheduler module proposes.** `modules/scheduler-dca`, with no
-capabilities and no contracts, gets the plans, what each has bought and the
-host's time, and answers which buys are due now, how large, and when each
-plan's next could be. Time is divided into windows of the interval ("buy
-times" on screen); only the one open now is ever due, and one missed while no
-tab was open is recorded and skipped, never made up.
-
-**The host and the Guard hold the envelope.** `vetScheduleDecision` refuses,
-before any quote, a buy for an unknown plan, a second one for a plan, a window
-other than the open one or one already used, an amount empty or larger than
-the plan's, or a plan with no buys left. What survives is quoted fresh by
-`Engine.quoteScheduled` (the plan's recorded signer as account, its owner as
-recipient) and judged by `ScheduledBuyGuard`: pair, chain, signer, delivery to
-the owner only, a price floor on every leg, one buy's worth across legs, the
-budget against what is committed, the window, an interval of at least
-`MIN_DCA_INTERVAL_SECONDS`, and then every leg through the unchanged swap
-Guard, which must say `verified`. It wraps the Guard rather than adding an
-option to it, so it can only add refusals.
-
-**Claim before signing.** After a signable verdict and before the first
-signature, the buy's window and full `maxAmountIn` are written to the record,
-and given back only when spDEX can tell nothing was bought: a crash costs a
-skipped buy, never a second one. When spDEX posts the signed bytes itself
-(a private send), it records the hash first. A wallet that broadcasts reports
-the hash only after sending, so a wallet-mode claim also records the owner's
-next nonce: once that nonce is used, the buy counts as made, whatever went out
-in its place, and it is given back only if the nonce is still unused after the
-buy's deadline has passed on chain.
-
-**One tab acts.** A Web Lock, `spdex.dca.leader`, held for the tab's life,
-picks the tab that runs auto-buys; the others take over when it closes.
-Without Web Locks nothing runs, and the runner says why.
-
-**A wallet-mode buy never opens the wallet on a timer.** A due buy waits for
-`confirmDue`, the card's **Confirm buy**, which re-quotes, re-checks and
-claims, and only then opens the wallet. A buy time that ends unconfirmed is
-recorded as not confirmed.
-
-**No spending wallets.** spDEX holds no key for a plan. Config version 8
-removed the signer that did (`autopilot`, a key the browser generated per
-plan; `DCA_SIGNERS`, `packages/core/src/dca.ts`); a vault sets and forgets
-without one. The app neither reads nor withdraws spending wallets.
-
-**What it deliberately does not do.** Scheduled buys never tip. Each uses one
-market (`maxSplits = 1`), so a buy is one transaction, two for a token sale.
-An oracle warning asks before the wallet opens (the verdict stays signable:
-the oracle never refuses), and "Buy anyway" re-quotes and goes ahead only if
-the divergence is no larger than the one the owner saw. Three buy times in a
-row with a refused or failed buy halt the plan until the owner resumes it,
-counted at the first failure in each.
-
-Manual swaps and scheduled buys reach the chain through one function,
-`executeQuote` (`apps/web/src/lib/execute.ts`), sending every call of every
-leg, in order, from the account the verdict was checked for.
+- `packages/core`: the plan's shape, a call, the Guard's refusals.
+- `packages/chain`: reading Ethereum (Multicall3, the test-run through
+  `eth_simulateV1`, the 10-minute average price), and the keeper's signer.
+- `packages/guard`: `VaultGuard`.
+- `packages/vault`: the contracts, the TypeScript generated from them, the buy
+  fee, and the keeper and its report, which the app never imports.
+- `packages/ui`: the skin.
+
+`AGENTS.md`, "Layout", goes file by file.
+
+## The app
+
+The chain is the record. The app saves no plans, settings or history: only the
+disclaimer's version, how the page looks, which wallet was picked, and a vault
+being created, so a reload never makes a second one (`lib/creation.ts`).
+
+- **The connection** (`lib/connection.ts`). The built-in service at the origins
+  its key is allowlisted to, a public one everywhere else, and no setting.
+  Trouble with the built-in one moves the rest of the visit to the public one.
+  A transaction is read, checked and handed to the wallet over one service
+  (`pin`): if that service fails on the way, nothing is sent.
+- **Finding vaults** (`lib/vaultList.ts`). Every listed factory's own list, at
+  one block, through Multicall3, newest 5,000 at most. This works on services
+  that refuse event logs. When something couldn't be read, the page says a
+  vault may be missing.
+- **Amounts.** Dollars or ETH in the form; ETH in what is saved and signed. The
+  dollar price is the 10-minute average of a Uniswap pool. The form keeps back
+  enough ETH to close the vault later (`CLOSE_RESERVE_WEI`).
+- **Terms the app chooses.** 2% price tolerance, the default community window,
+  no turns, and the buy fee from `fee.ts`. Vaults are created only on the
+  latest release; those of every listed release are shown, funded, bought for
+  and closed.
+- **Time** is the chain's: a vault judges "due" by the block a buy lands in, so
+  countdowns carry the chain's clock forward.
+- **Past buys** come from the vault's event logs, 20 queries at most. Where they
+  are refused or go back further, the page says so; the totals come from the
+  vault itself and stay right.
+
+### The four transactions
+
+The page offers three: create (funded in the same transaction), fund and close.
+The fourth, **Buy now**, is kept in the code with no button for now. Each goes
+through `sendVaultTx` (`lib/vault.ts`): the Guard checks it, then
+`lib/submit.ts` asks the wallet. There is no other way out of the app, and it
+asks for no other signature.
+
+- **Checks.** Each call is compared byte for byte with a fresh encoding aimed at
+  the factory the app computed, or at a vault proved by recomputing its address;
+  then test-run for its effects. Row by row: `docs/THREAT-MODEL.md`, "An
+  auto-buy vault".
+- **Without a test-run.** One that sends ether is never signed. A close or a
+  **Buy now** may be, so a service that can't test-run never keeps an owner from
+  their money.
+- **At the signature.** The wallet's chain is read again as it is asked to send.
+  **Buy now** carries a gas floor (`KEEPER_MIN_EXECUTE_GAS_LIMIT`, 396,000),
+  because an estimate on a quiet pool runs short when a trade lands first.
+- **Recording a creation.** The vault is taken from the factory's
+  `VaultCreated` in the receipt, or from code at the predicted address
+  (`settleCreation`), never from the prediction alone.
+
+### UI rules
+
+Every change to the page keeps these. Comments cite them by number.
+
+- **R1 · Green at every change.** `pnpm verify --strict` passes after every
+  commit.
+- **R2 · Focus never lands on money.** Nothing moves focus onto, or presses, a
+  control that asks the wallet. A prompt that replaces another control takes
+  focus on itself or on its Cancel.
+- **R3 · Checkable text.** Every factual claim on the page can be checked
+  against the code. The disclaimer's sources are listed beside its text in
+  `lib/disclaimer.ts`: check them again whenever a signing path changes.
+- **R4 · One copy of the chrome.** The masthead and footer are rendered once;
+  only the stylesheet moves them.
+- **R5 · Short copy.** One short sentence, or one line of figures. Lead with the
+  number or the fact. Reasons go in the **How it works** fold.
+- **R6 · Honest limits stay visible,** never only behind a tap: unaudited, and
+  the 0.5 ETH cap; that nobody is obliged to make a buy; that only stopping a
+  vault stops it. Costs come before every choice. An estimate says "about", and
+  a figure spDEX doesn't know says "unknown", never 0.
+- **R7 · No "trade".** The SPX motto is "STOP TRADING AND BELIEVE IN SOMETHING".
+  The motto itself, quoted, is the one exception.
+- **R8 · Original, and no claim to standing.** No wording or artwork is copied
+  from spx6900.com. spDEX never calls itself, the token or anyone "official" or
+  "unofficial". The disclaimer's "On an official release" (`OFFICIAL_RELEASE`)
+  is the one use of the word: a copy at the address its publisher released it
+  for. The SPX6900 logo in the backdrop is the community's mark, used to say
+  what the page is for, never as spDEX's own, and not under the repository's
+  licence (README, License).
 
 ## No contract anyone controls
 
-A tab-run plan stops when the tab does, and a server that ran plans would be a
-backend (rule 5 in `AGENTS.md`) holding people's keys or money. So a vault
+A plan run by an open page stops when the page does, and a server that ran plans
+would be a backend (rule 5 in `AGENTS.md`) holding people's keys or money. So a
 plan is a contract that holds the plan's budget and enforces the plan itself,
 and it doesn't matter who sends each buy. The caller chooses *when*, inside a
 due slot, and who receives the caller's own fee; never how much, what, to
@@ -643,7 +136,7 @@ of its code and its implementation part of its proxy, so there is nothing for
 us, or anyone who takes this repository over, to switch. They are
 **unaudited**: whoever chooses a vault trusts their code with what they put
 in, which is why every vault's budget is capped at 0.5 ETH (`MAX_FUNDING`) and
-the app marks the choice **Unaudited** wherever it offers it.
+the app says so beside the form and in the footer.
 
 ### What a vault can and cannot do
 
@@ -683,7 +176,7 @@ It cannot:
 
 **The price floor.** Each buy must deliver at least `amountPerBuy` worth of
 SPX at a Uniswap v3 pool's price, less `maxSlippageBps` (up to 5%; the app
-offers 1%, 2% or 3%). The price is the better, for the owner, of the pool's
+always uses 2%). The price is the better, for the owner, of the pool's
 10-minute average, which a swap in the buy's own block can't move, and its
 price now, since an average lags a market that just fell. The pool must have
 at least 10 WETH of depth behind its price (`MIN_ORACLE_DEPTH`, a harmonic
@@ -722,7 +215,7 @@ eligible, or the vault reverts `NotEligible(rewardTo, windowEndsAt)`. After
 it, any address will do, and the registry is not asked
 (`test_afterItsWindowABatchAsksTheRegistryNothing`). Who may send the
 transaction never changes; who may be paid does. `rewardTo == owner` is
-always allowed, so **Trigger now** works inside the window, and anyone may
+always allowed, so **Buy now** works inside the window, and anyone may
 make an in-window buy by paying the fee back to the owner at their own gas
 cost (`test_theOwnerMayBePaidInsideTheWindow`); such a buy isn't counted as
 the community's.
@@ -758,8 +251,8 @@ addresses, not necessarily holders (`docs/DESIGN.md`, "Risks and failure
 modes"). The app creates every plan with none (`DEFAULT_TURN_BUCKETS`) until
 decision 29 trips; then an app release, with nothing deployed, starts using
 them (decision 35). A buy inside its turn costs about 1,000 gas more
-(`test_whatTurnsCostABuy`). The keeper and Help run the network skip a vault
-whose turn or window their `rewardTo` can't be paid in.
+(`test_whatTurnsCostABuy`). The keeper skips a vault whose turn or window its
+`rewardTo` can't be paid in.
 
 **What it records.** `windowBuys()` counts buys made inside their window and
 paid to someone other than the owner, in the storage slot that already holds
@@ -1015,23 +508,12 @@ No release is removed: the keeper and the report serve every one, so a new
 release never orphans an old one's vaults. The app lists, funds, closes and
 triggers vaults from every listed factory, and creates only on the latest.
 
-**The one-time deployment.** On a chain with no code at the latest release's
-addresses, the app offers the deployment: the registry, then the factory, each
-through the deterministic deployer (`deployRegistryCall`,
-`deployFactoryCall`; `deployReleaseCalls(release)` lists a release's calls)
-and confirmed before the next. It moves nobody's money, so it is not a Guard
-path: the app checks instead that each contract isn't there yet and that a
-call of exactly that transaction returns the address it trusts. Anyone may
-send it, and it lands at the same address whoever does. The deployer reverts
-without a reason, so the app first runs the creation code as a plain call
-(`simulateFactoryDeployment`) to name a market that fails a check, with a
-state override standing in for a missing registry
-(`factoryRefusalBeforeRegistry`), so a factory that would be refused is said
-before anyone pays for the registry. Two people deploying at once is a race
-nobody can close: the second creation collides and burns nearly all its gas
-limit, about the factory's 4.1 million (`Factory.t.sol`); the app checks for
-the factory's code again just before the wallet opens. `docs/RELEASE.md` has
-the runbook and the gas it measured.
+**The one-time deployment.** On a chain with no code at a release's addresses,
+the registry and then the factory are deployed through the deterministic
+deployer (`deployRegistryCall`, `deployFactoryCall`; `deployReleaseCalls(release)`
+lists a release's calls). Anyone may send them, and they land at the same
+addresses whoever does. The app never does: where the latest factory is
+missing it says auto-buy isn't available. `docs/RELEASE.md` has the runbook.
 
 ### The batcher
 
@@ -1053,8 +535,7 @@ transaction's fixed cost once: a later buy on a busy oracle pool costs about
   serves every release whose vaults take `rewardTo`, mixed in one batch if
   need be (`test_vaultsOfTwoFactoriesBuyInOneBatch`). It calls whatever it is
   given, at the caller's expense, so choosing vaults is the caller's job: the
-  keeper lists only proven clones of listed factories, the Guard checks every
-  vault of a batch the app sends, and the report counts buys only from
+  keeper lists only proven clones of listed factories, and the report counts buys only from
   `Bought` logs of vaults a listed factory vouches for.
 - **WETH sent to it stays there.** It refuses itself as `rewardTo` and can't
   send WETH, so WETH sent to it, or a fee a direct caller of a vault names it
@@ -1062,7 +543,7 @@ transaction's fixed cost once: a later buy on a busy oracle pool costs about
   (`test_aFeeNamedToTheBatcherByADirectCallerStaysThere`). A sweep would put
   WETH back through it, so there is none.
 - **Each vault gets exactly the gas the caller names**, `gasPerVault`, from
-  `MIN_EXECUTE_GAS` (400,000, what the app and the keeper send:
+  `MIN_EXECUTE_GAS` (400,000, what the keeper sends:
   `MAX_EXECUTE_GAS_LIMIT`) to `MAX_EXECUTE_GAS` (10,000,000), so a fork that
   repriced a buy needs a new figure off chain, never a new batcher. A vault is
   attempted only while its cap after the EVM's 1/64, plus `ATTEMPT_OVERHEAD`
@@ -1081,8 +562,8 @@ transaction's fixed cost once: a later buy on a busy oracle pool costs about
   it keeps and charges nothing, and `minRewards` is a condition the caller
   puts on its own transaction.
 
-The app calls only this batcher, from Help run the network ("Helping run the
-network", below).
+The app never calls it. It reads the batchers' addresses only to say who made a
+buy.
 
 ### The buy fee
 
@@ -1128,9 +609,8 @@ network part at 122,000 gas and a tenth more, under the same ceiling;
   (`CEILING_BINDS_BELOW`) the fee is 0.69% of the buy, less than the network
   part and the share, and a keeper either pays the rest of its gas or skips
   the buy. Under about 0.00152 ETH (`CHEAP_BATCHED_BUY_THRESHOLD`) it doesn't
-  cover even a batched buy at a cheap block (126,000 gas at 0.083 gwei), and
-  the form says such buys may be skipped. Under 0.000001 ETH it refuses the
-  plan.
+  cover even a batched buy at a cheap block (126,000 gas at 0.083 gwei), so
+  such buys may be skipped. Under 0.000001 ETH the form refuses the plan.
 - **What the fee does not cover.** Gas above 0.15 gwei comes out of the
   share. On a $69 buy a batch of ten covers its gas up to about 0.67 gwei,
   and a buy sent alone (246,552 gas, `WhatV2AddsGasTest`) up to about 0.34;
@@ -1165,9 +645,8 @@ can't trap anyone.
 
 ### The keeper
 
-A due buy happens when someone sends it: an open tab's **Trigger now** (the
-owner's wallet calling `execute(owner)`, the fee paid back to them), any tab's
-**Help run the network** (below), or a keeper anyone can run, `pnpm keeper` or
+A due buy happens when someone sends it: the owner's **Buy now** (their
+wallet calling `execute(owner)`, the fee paid back to them), or a keeper anyone can run, `pnpm keeper` or
 its Docker image (`docs/KEEPER.md`). None is promised to run, and none needs
 the owner's trust: a keeper can make a buy happen or not, never happen
 differently.
@@ -1198,7 +677,7 @@ endpoint. A tick:
    will pay, drops any vault that refuses, and signs and sends it.
 
 Eligibility is read every tick from each release with a registry
-(`readHolderStatus`, as the app reads it) and counts only while the proof is
+(`readHolderStatus`) and counts only while the proof is
 still valid a block later; unreadable is not eligible, and a vault's owner is
 eligible for that vault. A `NotEligible` refusal rests that vault until its
 window ends.
@@ -1213,7 +692,7 @@ window ends.
   An estimate finds the least gas at which the transaction doesn't revert,
   and inside a try/catch that is where later vaults quietly fail.
 - **Proving, if asked to** (`SPDEX_KEEPER_PROVE=1`, decision 20): its
-  `rewardTo`, with the app's own `buildHolderProof`, when it has no proof or
+  `rewardTo`, with `buildHolderProof` (`registry.ts`), when it has no proof or
   five days or less left, at the patient tip with nothing else in flight. Its
   endpoint answers every figure a proof depends on, so the spending bounds run
   on the machine's clock (`PROVE_SPACING_SECONDS`): one try per five minutes,
@@ -1231,95 +710,6 @@ an optional capped subsidy, a cold `rewardTo`'s runway, private orderflow and
 `minRewards`) is `docs/KEEPER.md`'s, from "How it earns, and what it costs"
 on.
 
-### In the app
-
-A vault plan is **Set and forget** in the form (`signer: "vault"`, config
-version 7), and its config entry holds its vault's address once it exists.
-The chain is that plan's source of truth: no ledger entry, no runner, no
-scheduler module.
-
-- **The buy fee on screen.** Called the buy fee, never a reward; in the chosen
-  currency first when a rate is known, then the ether, with its exact share of
-  the buy (`feeShareText`) and the rule that set it ("fixed", because the
-  network part is a release constant). Notes under the choice
-  (`vaultFeeNotes`): under about 0.00152 ETH a buy may be skipped; under about
-  0.00274 ETH (`HELD_BELOW`, where the ceiling holds the fee below the network
-  part) it depends on low network fees; when network fees are very low,
-  confirming each buy yourself costs less. For a plan paying with ETH, the
-  wallet choice gives one buy's network fee at today's fees, and warns when a
-  vault would cost the whole plan less, its creation included.
-- **Trigger now.** The due banner sets the buy fee beside what **Trigger now**
-  costs at today's fees (`VAULT_GAS`: a busy pool's buy, not `EXECUTE_GAS`,
-  which sizes a limit), and demotes the button when that costs more. It sends
-  `execute(owner)` (`execute()` on an earlier test deployment vault), accepted
-  whenever the buy is due and paying the fee back to the owner. Each buy in a
-  vault's history says who made it (`buyMaker`).
-- **The community window on screen.** One plain line in the plan says holders
-  can earn its fee for the window's length, then anyone can. The window is
-  `defaultCommunityWindow` (30 minutes, or a quarter of the interval when that
-  is shorter); Expert alone offers 1, 5, 15, 30 and 60 minutes and "a quarter
-  of the interval", anything above a quarter disabled (decision 26). It is a
-  choice of the draft, not the config, which stays at version 9. While a buy
-  is due inside its window, the card says until when, by this device's clock.
-  Expert's details add the release, the window, when the current one ends, and
-  `windowBuys`.
-- **Reading.** Terms, progress and totals in one Multicall3 round trip;
-  history from the vault's logs, best effort, missing buys reported as not
-  shown. A vault from someone else's link is read-only.
-- **Time** is the chain's: a vault judges "due" by the block a buy lands in,
-  so start times and countdowns use the chain's time carried forward, never
-  `Date.now()` alone: the pending block's timestamp where the endpoint gives
-  one (an idle chain's latest block runs behind by however long it has been
-  idle), else the latest's. Whether a buy can be triggered now is the vault's
-  own answer at the latest block.
-- **A vault no plan points at** still holds its budget and buys, so with a
-  wallet connected the app finds it (`findVaultsByOwner` in `@spdex/vault`):
-  each listed factory's `nonces` for the account, then its `VaultCreated`
-  logs by owner topic, newest first, at that block, until every vault counted
-  is found (the page's own plans count, once `findVaultNonce` proves each). It
-  narrows a range an endpoint refuses, starts no earlier than the first block
-  any of this repository's factories can have logged in, and stops after 40
-  queries, saying how many it can't show. When that comes back incomplete it
-  reads the factories' own lists (`searchVaultsFromFactoryList`,
-  `lib/dca/factoryListSearch.ts`): every listed vault's `owner()`, compared in
-  the page, at one block, through Multicall3 only (2 + ⌈N/1000⌉ + ⌈N/200⌉
-  requests for N vaults). Neither is a privacy measure: the service sees the
-  address anyway, and who owns a vault is public. The search runs once per
-  account per service, on **Look again**, and by itself a few times over about
-  fifteen minutes when one failed. Found vaults are listed under "Vaults on
-  chain not in your plans", with **Add back to my plans** (`planFromVault`,
-  once `vaultClaim` proves the vault the account's on those terms) and **Close
-  and withdraw**. Nothing moves a vault to another release (decision 27).
-
-The host composes six vault transactions: create (funded in the same
-transaction, on the latest release only), fund, close, **Trigger now**, Help
-run's batch and a `prove` ("Community keeping", below). `VaultGuard`
-(`packages/guard/src/vault.ts`) checks them all, knowing each vault's release
-(`VaultClaim.release`); row by row, `docs/THREAT-MODEL.md`, "An auto-buy
-vault".
-
-- **Checks.** Each call is compared byte for byte with a fresh encoding aimed
-  at the factory the app computed, or at the plan's vault, proved by
-  recomputing its address; then simulated for its effects (exactly one
-  `VaultCreated` at the predicted address, funding arriving as the vault's
-  WETH, a close paying only the account, a trigger paying the floor and the fee
-  to the owner). Codes: `VAULT_MALFORMED`, `VAULT_NOT_DELIVERED`.
-- **Unsimulated.** One that sends ether is never signed unchecked, whatever
-  `requireSimulation` says: ether sent to an address with no code yet is lost.
-  One that sends none (a close, a trigger, an unfunded creation, a `prove`)
-  follows the setting, so a service that can't simulate never keeps an owner
-  from their money.
-- **At the signature.** Each call carries the chain it was checked for, read
-  from the wallet as it is asked to send, so a wallet switched to another
-  network meanwhile is refused. **Trigger now** carries a gas floor
-  (`KEEPER_MIN_EXECUTE_GAS_LIMIT`, 396,000: `EXECUTE_GAS`, 330,000, and a
-  fifth), because a buy estimated on a quiet pool runs out of gas when a trade
-  lands on the pool first.
-- **Recording a creation.** A plan's vault is written once, from the chain:
-  the factory's `VaultCreated` in the receipt, or the code at the predicted
-  address confirmed by `settleCreation`; never the prediction alone, which a
-  creation from another tab could have moved to the next nonce.
-
 ### What the report answers
 
 How vaults are used is answered from the chain and a keeper operator's own
@@ -1333,479 +723,26 @@ report". It reads to `finalized` by default, gives the same files for the same
 range, and leaves a figure it couldn't know empty, never zero.
 
 Its last question, `q21`, is decision 29's concentration figure, which can
-formally reopen turns among holders (decision 6). Swaps made in the app,
-abandoned forms, errors people saw, which frontend made a vault and who uses
+formally reopen turns among holders (decision 6). Abandoned forms, errors people saw, which frontend made a vault and who uses
 the app are deliberately unknowable.
-
-## Collective DCA
-
-"Collective DCA: auto-buy vaults" shows what every listed factory's vaults
-have done: buys made, SPX delivered, vaults still buying, owner addresses, ETH
-spent on buys and buy fees, the budget still committed and the ETH still held,
-and the share of buys with a community window that paid a community keeper
-inside it. It counts **vault activity only**: a swap carries no spDEX marker,
-and none will be added, since it would publicly label every address that ever
-used spDEX. The panel says so, always visible, and that addresses aren't
-people.
-
-**Host code, not a tracker module** (`packages/vault/src/platform.ts`,
-`apps/web/src/lib/network/platform.ts`, `components/network/CollectiveDca.tsx`).
-No manifest can declare a vault, whose address exists only once someone
-creates it, and the tracker kind's only method is `scanPools`. So it is host
-code, as `keeper-read.ts` and `report.ts` are, under the tracker's rules
-anyway: display only, never read by a routing or signing decision, every
-figure unknown rather than zero.
-
-**The reads.** Everything at one block, so a vault that changed between two
-batches isn't counted in two states, and through Multicall3 only (200 calls to
-an `eth_call` with a 30,000,000 gas ceiling), because a service key limited to
-a list of contracts can list Multicall3 but never a vault made later: the
-block; each `DEPLOYMENTS` factory's `vaultCount()` (a factory with no code,
-as every one is on a fork of the pinned block until something deploys it
-there, answers empty and shows as "not deployed on this network", never
-zeros); its
-`vaultsPage(offset, 1000)`; and per vault `owner()` and `terms()` once per
-chain for the session, then `buysDone()`, `closed()`, `totalOut()`, its WETH
-balance and `windowBuys()`, each decoded by its release's ABI.
-`totalRewards()` is `buysDone × keeperReward`, so it isn't read; nor is
-`status()`. That is 2 requests, then per release ⌈N/1000⌉ pages and ⌈cN/200⌉
-batches, c being 7 calls a vault at first and 5 once cached
-(`platformReadCost`): 14, then 11, for 301 vaults.
-
-The community keepers' share is Σ `windowBuys` over Σ `buysDone` of vaults
-with a window, from state, a whole percentage rounded down ("less than 1%" for
-a few), shown only when every such vault was read and "none yet" before the
-first buy. Nothing is read until the panel is opened; a read is kept 5 minutes
-per service, and **Read again** refreshes it. A read stops at 5,000 vaults and
-offers the rest; an unreadable vault is left out of every total, which then
-says "at least". No request names the person's address, the figures carry no
-money value, and the footer names the block and the requests it took. The
-ticker adds "N vault buys" once read.
-
-The same lists serve the owner search in Trust and exits and the auto-buy
-panel's fallback (`searchVaultsFromFactoryList`), which share the cache of
-owners.
-
-### Helping run the network
-
-Under the Collective DCA figures, a connected wallet on the configured chain
-can make other people's due vault buys in one transaction and be paid their
-buy fees (`components/network/HelpRunNetwork.tsx`, `lib/network/batch.ts`).
-The batch names the wallet as `rewardTo`, so each vault pays it directly. It
-is offered only with private sending, since a public batch is copied by bots
-and the loser still pays its network fee, and only for vaults whose source
-takes `rewardTo` (decision 27). Nothing about the person's address is read
-until they press **See which buys are due**.
-
-1. **Which are due.** `readDueCandidates(rpc, read, { block })` reads, for
-   each open latest-release vault in Collective DCA's read that holds a buy and
-   its fee, what the keeper reads (`buysDone`, `lastBuyAt`, `closed`, WETH,
-   `quote()`) and the block's time, one Multicall3 request per 30 vaults.
-   Due-ness and windows come from the keeper's own `earliestBuyAt`,
-   `dueSinceAt` and `communityWindowEndsAt`, never `status()`; a vault under
-   its floor, or on a pool too thin to judge, is left out. The app never
-   imports `keeper-read.ts`; `@spdex/vault` re-exports only `keeper-plan.ts`'s
-   pure planning.
-2. **Which are offered** (`splitByWindow`). A buy past its window, to anyone;
-   one inside it only to a wallet the registry finds eligible with its proof
-   valid a block (12 seconds) later (`readHolderStatus`,
-   `eligibleInNextBlock`), unknown being no, the wallet's own vault included
-   (its card's **Trigger now** makes that buy). Any other wallet sees when
-   holders' first claim ends, why it isn't a community keeper (a contract, its
-   shortfall against 690 SPX, a proof missing or lapsed) and a plain link to
-   `docs/KEEPER.md`, "Becoming a community keeper", and no button for those
-   buys. Keeping is paid work, never shown with an APR or projected earnings
-   (decision 23).
-3. **Which to make.** The gas price is read once and is the price signed. The
-   keeper's own `selectBatch`, as a private send that plans no loss, picks at
-   most 20 vaults, small buys first, each listed with its fee and no owner.
-4. **A test-run from the person's address** (`eth_simulateV1`) at the exact gas
-   limit it will be signed with (`batchGasLimit`), repeated until every vault
-   left buys.
-5. **Only when it pays.** `minRewards` = the test-run's gas × 1.1 × the price,
-   rounded up; offered only when the fees reach it, and only for as much of
-   the batch as the wallet can fund, keeping `GAS_RESERVE_WEI` back.
-6. **The Guard.** `Engine.checkVaultBatch(intent)` builds the one call itself
-   (`executeBatch` to the newest batcher, paying the account, with
-   `minRewards` and the least `gasPerVault`, at exactly the gas limit and
-   price), and `VaultGuard` checks it: never signed unverified, only vaults
-   whose source takes `rewardTo`, through the second opinion when one is set,
-   every `Bought` paying the account, `earned` the sum of the rewards, and a
-   `minRewards` no lower than the test-run's gas × the signed price
-   (`VAULT_NOT_DELIVERED`). A vault refusing `NotEligible` drops out without
-   sinking the batch. **Make** shows only for a verified batch and re-checks
-   when pressed. The batch path's full checks: `docs/THREAT-MODEL.md`.
-7. **Sending.** Through the page's one wallet lock, with `walletSender` and
-   `submit`, privately, with no public fallback, at the call's exact `gas` and
-   `gasPrice` (`SendableCall.gas`/`gasPrice`). A wallet that can't
-   `eth_signTransaction` is told it can't help. Whether a lost race costs its
-   network fee is judged by the relay's address alone (`revertProtected`):
-   only `rpc.flashbots.net` (or its `/fast` form) and
-   `rpc.mevblocker.io/noreverts`, with no query, count as dropping a failing
-   transaction.
-8. **After.** The result comes from the receipt's `Batch` event, never the
-   test-run, with a finality badge. Records keep a `buy-fees-earned` row,
-   shown as fees received, never as a buy or a sale.
-
-### Community keeping
-
-A closed fold at the foot of Help run the network, **Community keeping**,
-reads nothing until opened, and shows even without private sending, since
-proving needs none. Community keepers make other people's buys and are paid
-for each one; holding 690 SPX is the entry bar. The fold shows, at one block,
-whether the connected wallet is eligible and until when, and its SPX against
-`MIN_SPX`, "unknown" for anything unread; a contract is told only an ordinary
-account can be paid as a community keeper.
-
-- **Prove my SPX**, for an ordinary account holding `MIN_SPX` whose proof is
-  missing or has five days or less left. The app reads the `finalized` block
-  from the person's service and rebuilds its header as RLP
-  (`blockHeaderRlp`, `@spdex/chain`), going no further unless it hashes to the
-  block's hash (`checkedHeaderOf` also tries the answer's other hex fields,
-  for a field a newer hard fork appended). Then `eth_getProof` for SPX's
-  balance slot, checked against the header's state root and refused in words
-  if the balance there is under `MIN_SPX`; `encodeProve`; the Guard's `prove`
-  check (what it requires: `AGENTS.md`, rule 2); and one transaction, its
-  limit the estimate and a fifth, at most 750,000 (`buildHolderProof`,
-  `proveGasLimit`, `packages/vault/src/registry.ts`). A `NotNewer` proof is
-  refused in words. Before a wallet's first proof, the panel says what proving
-  publishes (decision 24). A proof goes privately when private sending is on,
-  and publicly only after the panel asks; a receipt that doesn't come within
-  the wait frees the panel.
-- **Prove another address** (decision 22), a nested fold: the same for any
-  address typed in (its checksum checked when in mixed case), the connected
-  wallet paying the gas, so a hot browser wallet can prove a keeper's cold
-  `rewardTo`. A contract, or an address under `MIN_SPX` now, is refused in
-  words first.
-- **Paste a proof**, a nested fold, opened when the person's service refuses
-  `eth_getProof`: the two requests as `curl` commands to run elsewhere, and
-  the pasted answers checked against the person's own service
-  (`checkPastedProof`) before anything is sent. It never fetches from
-  anywhere else (rule 4). What it checks: `docs/RPC-RUNBOOK.md`, "Proving SPX
-  held: `eth_getProof`".
-- **Lapse reminders** (decision 25). From 5 days before a proof lapses
-  (`PROOF_LAPSE_WARNING_SECONDS`), a banner in the fold, and, if the person
-  ticks its box, a notification (`lib/reminders/lapse.ts`) through the buy-due
-  path, with no icon, by this device's clock.
-
-Proving moves no money (a `prove` carries no ether, and a false one only
-reverts), so it follows `requireSimulation` and may be signed "Checked on one
-service". Every prove button is a money control (UI rule R2).
-
-## What adding a module kind actually takes
-
-The sandbox is kind-agnostic: `QuickJSRuntime` checks that code assigns
-`globalThis.spdexModule` with a compatible API version, and its `#invoke`
-takes a method name. The kind-specific part is the host's typed view, and it
-is one table: `KIND_SPECS` (`packages/host/src/runtimes/kinds.ts`), a row per
-kind with its interface name for load errors, the methods it must define, and
-a `bind` that turns a runtime's raw "call this method" into the typed view,
-parsing every answer with the kind's schema. Each runtime has one
-`loadKind(moduleKind, source, broker)`; `load`, `loadRegistry` and
-`loadTracker` remain as one-line delegations with unchanged signatures, which
-the parity suite checks against `loadKind`. Every view is still precisely
-typed, carries only its own kind's methods in both runtimes, and validates
-output with the same code whichever runtime ran it. The table replaced a
-hand-written load path per kind once the scheduler became the fourth; no kind
-has needed a change to the broker or to the venue path.
-
-Two things the table doesn't do, on purpose. Method names come only from it,
-never from a manifest or config, because QuickJS calls a method by
-interpolating its name into code it evaluates. And runtimes check a module's
-shape, never its `manifest.kind`: "should this be driven as a scheduler" is
-`assertLoadable`'s question, asked by every Engine seam that picks a module
-(venue, tip list, tracker, scheduler) and by the conformance kit.
-
-So a new kind is an interface and wire schema in `core`, a view type, a row in
-`KIND_SPECS`, a row in the conformance kit's `EXERCISES` (whose type demands
-one per loadable kind), and an entry in `IMPLEMENTED_MODULE_KINDS`. Using it
-takes app wiring: a `BUILTIN_*` list in `apps/web/src/lib/engine.ts` and an
-Engine method that picks a module, runs `assertLoadable`, loads it in the
-runtime `strictSandbox` chooses and calls it (`dueBuys` is the scheduler's).
-`tokenlist`, `oracle` and `submitter` are admitted and have no runtime path
-yet.
-
-## The config is the application
-
-`SpdexConfig` is one serialisable value holding the app's whole behaviour. A
-shipped preset is where it starts; the Features dialog, the Recurring tab and
-the Expert view edit that one value, and the diff view compares it with the
-preset. A beginner and a cypherpunk run identical code with different values;
-no simplified path behaves differently.
-
-It is the user's property, exported as TOML, shared as a URL fragment, pinned
-to IPFS, so a config from an older build must still open: migrations live in
-`packages/config`. It is at version 9.
-
-- **5 → 6** adds `dca`, off and with no plans (a migration must never start
-  spending), and no scheduler module entry, so an untouched config still
-  equals the preset.
-- **6 → 7** changes no config: version 7 lets a plan name the `"vault"`
-  signer and hold its vault's address. The version moves so a build that knows
-  only version 6 refuses a vault plan as newer instead of "repairing" it into a
-  tab-run plan that would buy on top of the vault.
-- **7 → 8** removes the `autopilot` signer: each such plan becomes a paused
-  wallet plan with the same id and terms, so this browser's record of it
-  carries on and nothing runs that nobody asked to. Resume restates the terms
-  and binds the plan to the connected wallet. The schema and
-  `ScheduledBuyGuard` both refuse `autopilot`.
-- **8 → 9** adds `guard.secondOpinion`, `{ url: null }` when absent. It moves
-  the version because zod drops keys it doesn't know: a version-8 build would
-  open a version-9 config and silently drop a check the person switched on,
-  so it refuses it as newer instead.
-
-An older tab still open when a newer one saves is the same case in one
-browser: the newer tab never adopts the older save, writes its own config
-back once, and says so (`watchConfigFromOtherTabs`).
-
-## The page
-
-`apps/web/src/App.tsx` lays the page out the way spx6900.com's main menu is
-laid out: a masthead, a status panel, and a column of at most eight **tiles**,
-each a chip, a title and a one-line summary. What a tile holds and when it
-exists is `apps/web/src/lib/tiles.ts` (`TILE_ORDER`, `TILES`); the primitives
-are `TileGroup` and `Tile` in `packages/ui`.
-
-- **One tile open at a time, and one on load.** Which one is state in `App`,
-  never stored or in the URL (a `#tile=` would collide with `#receipt=` and
-  settings links). On load it is a pending `#receipt=` link's tile, else
-  Welcome while it shows, else Buy SPX (`initialOpen`). Nothing else opens by
-  itself, a due buy included. Closed tiles stay mounted, so the auto-buy
-  runner, balances and a wallet prompt in progress carry on.
-- **The keyboard.** ↑/↓, Home and End move between tile headers, ↵ toggles
-  one, Esc closes the innermost open fold and then the tile. Arrow keys are
-  never page-global, and no key ever focuses a money control (R2).
-- **Places.** Copy that sends someone somewhere names the place by its label
-  (`PLACES` in `lib/places.tsx`, "Settings → Network service") and ends with a
-  `GoTo`, which opens the tile, unfolds the section, switches to the Expert
-  view first if the place is only there, and can show "← Back to …".
-  `apps/web/src/copy.test.ts` refuses "Expert → …" in the copy.
-- **Settings** is one tile: the view and features rows, then exclusive
-  sections (currency, network service, tips, check this build, and in Expert
-  markets, router, sending, safety and the settings file).
-- **The status panel** (`components/shell/StatusWidget.tsx`) shows the
-  service's state, the chain, the wallet, and the latest block and when it was
-  read. It reads the block (`lib/chainHead.ts`) only on load with a service
-  chosen, when the service changes, when the browser comes back online, and
-  on ↻: **it never polls**, so an open tab neither bills the service nor tells
-  it the tab is open. A failed read is "unknown", never 0. The service's
-  address is **masked** here, in Settings and in errors (`lib/rpcDisplay.ts`:
-  userinfo, path and query removed, long or key-like host labels cut), since
-  such URLs often carry an API key; **Show** reveals it until the panel closes.
-- **The disclaimer** (`components/shell/DisclaimerGate.tsx`, text in
-  `lib/disclaimer.ts`) shows on a first visit and whenever
-  `DISCLAIMER_VERSION` changes, before anything else, with the page inert
-  behind it. It informs; it is not a clickwrap. Any key but scrolling and
-  modifiers, a click outside the text, or **Continue** closes it, once it has
-  been up 400 ms; the page then stays inert 500 ms more (`ARM_AFTER_MS`), and
-  a settings link's **Apply** stays disabled 500 ms after it can take input,
-  so a double press can't close the gate and apply a link. Every sentence
-  names its source in the code beside it. **No lawyer has reviewed this
-  text**: the community prototype is published without that review, a risk
-  its publisher accepted, and the source says so in a `NOT REVIEWED BY A
-  LAWYER` note. A release beyond the prototype should have a lawyer read it
-  first. The footer's **Disclaimer** link shows it again.
-- **Connecting** is Welcome's first step, **Connect to Ethereum**
-  (`ServiceChoices` in `components/FirstRun.tsx`), so the tiles are on the
-  page before there is a service, reading nothing: a service of the person's
-  own, and beside it the built-in service where it works here, else the free
-  public one. Once chosen, the step says which, with **Change**. `FirstRun`,
-  the chooser as a page in place of the tiles, is Settings' Change service,
-  the built-in notice's "Choose a service", and the way on for someone with
-  no service whose Welcome is hidden or on a chain it doesn't serve. While
-  there is no service, the status panel links to the step ("Connect to
-  Ethereum →").
-- **The first-visit tour** (`lib/tour.ts`, `components/tour/`). As a first
-  visit's disclaimer closes, a newcomer (no service yet, Welcome on the page,
-  not here for a shared receipt or a settings link) gets the welcome card, in
-  the disclaimer's frame so the two read as one popup's two pages, then a walk
-  round the page: a spotlight on one place at a time and a short bubble,
-  beside the place where there are three columns (85em), else a sheet along
-  the bottom with a bar along the top. The first stop, Connecting, is the only
-  one that takes clicks: Next waits for a service, and choosing one moves on.
-  At every other stop the page is inert, a press on it does nothing, and
-  focus stays on the bubble, never a control (R2); Next ignores a press for
-  400 ms after each stop, so a double click is not two steps. Finished or
-  skipped is kept in `spdex.tour.v1`, and the footer's **Show me around
-  again** starts it from the card. Its words are the publisher's script; no
-  bubble is a place's only copy of a limit (R6): the vault card it points at
-  keeps UNAUDITED, the buy fee and the cap on screen.
-- **Display settings** (`components/shell/DisplayDock.tsx`): colour mode, text
-  size (A, A+, A++; A+ by default), motion and contrast, kept in
-  `spdex.a11y.v2` (only what differs from the default; motion and contrast
-  carried over once from `spdex.a11y.v1`) and applied before first paint by
-  `lib/theme-boot.ts`. AUTO follows the system, and a manual choice can only
-  add accessibility. Every font size is in rem (`css.test.ts`), and the
-  layout's breakpoints and columns are in rem too, so a text size changes how
-  big things are, never where: the dock stays pinned bottom-left from 90em.
-- **Art.** The stickers and the line drawing under the footer are inline SVG
-  components (`components/shell/art/`): no file, no request
-  (`no-requests.test.ts` also holds each under 3,072 bytes). Every sticker
-  carries a "spDEX · community" tab, and none copies spx6900.com's artwork or
-  text. The backdrop is one pale picture behind the page where it has three
-  columns (85em): travellers carrying an SPX banner on a crystal cliff, the
-  SPX coin sealed in a clear crystal octahedron for Ethereum (the model's
-  crystal, never the Ethereum logo glyph), and quiet sky behind the centre
-  column. The coin is composited from SPX6900's logo file (the one exception
-  to R8, below); `apps/web/src/assets/backdrop/README.md` says how the picture
-  was made and how to replace it. The tour's welcome card carries one more
-  picture, a community meme (R8's second exception, below;
-  `apps/web/src/assets/tour/README.md`), bundled like the backdrop and loaded
-  only when the card shows.
-  - `Backdrop.tsx` is one empty element that `packages/ui/src/theme.css` fixes
-    behind the page (z-index -1) under the paper's halftone;
-    `apps/web/src/backdrop.css` names the picture only from 85em, which no
-    phone reaches, and never on an iPhone or iPad (whose Safari can't fix a
-    background to the window): AVIF where the browser can choose by `type()`,
-    WebP elsewhere. In one column the page is plain paper.
-  - It places the picture from the layout's own measures, so at every window
-    and text size the banner's print sits 16px in from the left edge and the
-    coin just right of the centre column, under the widget, clear of the
-    stickers. At 3:2 and squarer the print is cut by the window's edge, and
-    under about 700px tall the pinned dock can cover it. `e2e/shell.spec.ts`
-    checks a sample of sizes at each text size. The sticky masthead and the
-    gap above the widget lay the same picture fixed to the window; high
-    contrast, forced colours and print drop all of it.
-- **Fonts.** Orbitron (variable), Space Mono Regular and Bold and Bebas Neue
-  ship in `apps/web/src/assets/fonts/`, each beside its SIL Open Font License,
-  loaded by `apps/web/src/fonts.css` from the app's own origin with
-  `font-display: swap` (297,564 bytes of TTF in the build). Body text keeps the
-  system UI stack. The "I bought" card's PNG embeds the same files.
-- **Words.** The tile that swaps and sets up auto-buys is chip BELIEVE, title
-  **Buy SPX**, and the copy says "buy" and "swap", never "trade" (R7);
-  `copy.test.ts` and `e2e/shell.spec.ts` fail on the word anywhere a person
-  can read it, except the motto quoted as a saying. Community keeping is paid
-  work, never an investment: no screen shows an APR or APY, a yield, a
-  "reward", a projection or an "earn up to" (decision 23), which
-  `e2e/shell.spec.ts` checks on every screen.
-
-### UI rules
-
-Every change to the page keeps these. Comments and tests cite them by number,
-as "UI rule R2, docs/ARCHITECTURE.md", or "UI rule R2" once a file has said
-where the rules are.
-
-- **R1 · Green at every change.** `pnpm verify --strict` passes after every
-  commit (`AGENTS.md` describes the gate).
-- **R2 · Focus never lands on money.** No key, shortcut, `reveal`, `GoTo` or
-  auto-focus ever focuses or presses a control that asks the wallet or changes
-  money or settings. Neither does the second half of a double click or tap
-  that lands after the page changed under the pointer: the page stays inert
-  for `ARM_AFTER_MS` after the disclaimer closes, and a prompt that can appear
-  under the pointer (Send publicly, a settings link's Apply) arms its button
-  only after that long (`useArmed`). `MONEY_CONTROLS` in `lib/tiles.ts` is the
-  list. It includes Swap, Start, a vault's create, fund, close and trigger,
-  Help run's Make, Prove my SPX, Prove another address and sending a pasted
-  proof, Confirm buy, Tip this address, Send publicly, Apply these settings,
-  Remove and continue, turning auto-buy on, choosing or saving a network
-  service, every button that opens the wallet, and anything marked
-  `data-money-control`. Focus goes to the prompt around the control instead
-  (its container, `tabIndex={-1}`, named by its title) or to its Cancel.
-  `tiles.test.ts` and `e2e/shell.spec.ts` check it.
-- **R3 · Checkable text.** Every sentence of the disclaimer, and every factual
-  claim in the footer, the stickers and the rest of the copy, can be checked
-  against the code. The disclaimer's sources are listed beside its text in
-  `lib/disclaimer.ts`. Check them again whenever a signing path changes.
-- **R4 · One copy of the chrome.** The masthead, display dock, status widget,
-  ticker, key hints and footer are each rendered once. Only the stylesheet
-  (the page layout block in `packages/ui/src/theme.css`) moves them between
-  layouts. A second copy would duplicate test ids and what a screen reader
-  reads.
-- **R5 · Short copy.** Each visible element says one short sentence (about 15
-  words at most, two sentences for a banner) or one line of figures, and a
-  title is a few words. Lead with the number or the fact. Don't repeat what
-  the page already says: "no servers" is on the tape sticker, the footer and
-  the disclaimer, and nowhere else. Reasons go one tap away, in a `Term` (what
-  a word means, why a figure is what it is) or a closed fold ("Why?", "How it
-  works", "Details"). Both keep the text in the page, so tests and search
-  still find it. A place is named by its label and a `GoTo` (see Places
-  above), never as "Expert → …".
-- **R6 · Honest limits stay visible.** Short copy never hides these behind a
-  tap. Each stays on screen as a word, a badge or a line, and only its
-  explanation moves into a `Term` or a fold: UNAUDITED and the 0.5 ETH cap;
-  that anyone can make a vault's due buys, SPX holders first inside a buy's
-  community window, and nobody has to; that only closing a vault stops it; who
-  a buy fee is paid to; that missed buy times are skipped and the plan ends
-  later; that a plan you confirm needs spDEX open; that a Permit2 permission is
-  unlimited until revoked; that a later part of a split route can fail after
-  an earlier one went through; every Guard refusal. Costs come before every
-  choice, as one line of figures. A figure worked out from a limit says "up
-  to", an estimate says "≈", and one spDEX doesn't know says "unknown", never
-  0.
-- **R7 · No "trade".** Copy never calls spDEX a trading tool, because the SPX
-  motto is "STOP TRADING AND BELIEVE IN SOMETHING" (see Words above). The
-  motto itself, quoted as a saying and attributed to the community, is the one
-  exception.
-- **R8 · Original, and no claim to standing.** No wording or artwork is copied
-  from spx6900.com. A community saying is quoted as it stands, attributed and
-  linked, and called a saying, never a commandment. spDEX never calls itself,
-  the token or anyone "official" or "unofficial": SPX6900 has no official
-  team, so neither word measures anything, and "community project" says what
-  spDEX is. The disclaimer's "On an official release" (`OFFICIAL_RELEASE` in
-  `lib/disclaimer.ts`) is the one use of the word: a copy at the address its
-  publisher released it for, never a claim about SPX6900; `copy.test.ts` and
-  `e2e/shell.spec.ts` take out exactly that and still refuse the word anywhere
-  else. Two exceptions to the rest, and only two. The SPX6900 logo, the
-  community's mark, is the coin in the backdrop picture (sealed in the
-  crystal, printed on the lead banner), composited from the logo file and used
-  as the community uses it, to say what the page is for. It is never spDEX's
-  own mark, never a claim to speak for SPX6900, and not under the
-  repository's licence (README, License). And the tour's welcome card shows a
-  community meme ("3% BTC, 97% SPX6900"), chosen by the publisher on
-  2026-10-14 knowing it was shared in a Telegram chat, by an unknown author,
-  with no licence, and shows real people. It is not under the repository's
-  licence either; `apps/web/src/assets/tour/README.md` records where it came
-  from and how to replace it. Its caption is a joke, which the disclaimer's
-  "Jokes aren't claims" and "Not advice" cover.
 
 ## What there is deliberately none of
 
-- **No backend.** A static bundle; a feature that seems to need a server needs
-  a module or a different design. A plan the owner confirms runs in the tab
-  and says it stops when the tab does; a vault plan runs with no tab and no
-  server, because a contract enforces it and whoever wants the fee sends the
-  transaction. A keeper is software anyone may run, not a service the app
-  depends on or contacts.
-- **No telemetry, analytics, or error reporting**, not behind a flag
-  (`AGENTS.md`, rule 4). Every request goes to the network service in use, the
-  relay the person chose, or the second opinion they typed.
-  `apps/web/src/no-requests.test.ts` is a partial
-  check: it can't see a request made another way, the `lint` stage runs
-  nothing, and the CSP leaves `connect-src` open so users can choose any
-  endpoint, so review keeps the rest. It is also why Collective DCA counts
-  vaults only.
-- **No wallet-connection library.** The app needs four EIP-1193 methods; a
-  connector framework would add a large dependency, another view of chain
-  state, and a relay that watches sessions.
-- **No price chart, and no value of anyone's holdings.** THERE IS NO CHART, as
-  the community says, and a chart with one point on it is still a chart.
-- **No remote font.** It would break the CSP and tell a third party every time
-  the page opens; the display faces ship as the app's own assets.
-- **No contract anyone controls.** Swaps, tips and tab-run auto-buys use no
-  contract of spDEX's, which is why a split route can't be atomic
-  (`docs/THREAT-MODEL.md`). The contracts spDEX does ship have no owner,
-  admin, upgrade, pause or fee ("No contract anyone controls", above).
+- **No backend.** A vault needs no server, because a contract enforces the plan
+  and whoever wants the fee sends the transaction. A keeper is software anyone
+  may run, not a service the app depends on or contacts.
+- **No telemetry, analytics, or error reporting** (`AGENTS.md`, rule 4). The
+  built page's CSP allows connections to the two named services only, and
+  `apps/web/src/no-requests.test.ts` checks the source.
+- **No wallet-connection library.** The app needs a few EIP-1193 methods; a
+  connector framework would add a large dependency and a relay that watches
+  sessions.
+- **No setting for the connection, the price tolerance or the fee.** Fewer
+  choices, each explained, until people use the one thing this does.
+- **No price chart.** THERE IS NO CHART.
+- **No remote font, image or script.** The display faces ship with the app.
 
 ## Upgradeability
-
-Two mechanisms, pulling in opposite directions on purpose.
-
-**The capability broker is additive-only.** Capabilities may be added; an
-existing signature never changes. A module written against an older host must
-still load on a newer one, because the people running old pinned CIDs are
-exactly the people the sovereignty pitch is aimed at.
-
-**Module kinds are declared ahead of implementation.** `MODULE_KINDS` lists
-nine: `venue`, `tokenlist`, `tiplist`, `oracle`, `submitter`, `panel`,
-`policy`, `tracker` and `scheduler`. `IMPLEMENTED_MODULE_KINDS` admits all but
-`panel` and `policy`, which stay reserved; four have a shipped module and a
-runtime path (the rows of `KIND_SPECS`), and the Guard's oracle cross-check is
-host-side. Declaring kinds up front means adding one fills in a branch the
-type system already knows, and `assertLoadable` refuses a module of a kind
-other than the one asked for, not implemented, or not loadable, with a
-readable message rather than a half-load ("What adding a module kind actually
-takes"). The config is versioned on the same logic ("The config is the
-application").
 
 **The contracts cannot be upgraded at all,** and that is the point of them. A
 vault keeps its code for good, keepers go on serving it, and closing it needs
@@ -1836,37 +773,15 @@ are served. Nothing a fork can reprice may strand anyone's money: `close` pays
 the budget as WETH if unwrapping fails (decision 37), and the registry's
 stipend has about nine times the room an honest answer needs (decision 38).
 
-A bug in the registry found after deployment cannot reach a vault's money.
-The response is decision 31, with its notice ready and empty
-(`REGISTRY_ADVISORY`, `lib/dca/advisory.ts`, null in every build until then):
-`docs/THREAT-MODEL.md`, "The community window and the SPX holder registry".
+A bug in the registry found after deployment cannot reach a vault's money. The
+response is decision 31: `docs/THREAT-MODEL.md`, "The community window and the
+SPX holder registry".
 
 ## Determinism
 
 The rules are `AGENTS.md`'s ("Determinism rules"). Integration tests fork
 mainnet at a pinned block, and `scripts/anvil-fork.mjs` asserts the fork
-produced the expected block *hash* there; never move the pin to `latest` or
-bump it to make a test pass. The vault's forge tests pin the same block
-(`packages/vault/test/forge/utils/Fork.sol`), fork it themselves from the
-archive endpoint, and move time only inside their own EVM (`vm.warp`). A fork
-can't prove a block it mined, so the registry's tests send real mainnet
-proofs, recorded for blocks up to the pinned one
-(`packages/vault/test/fixtures/proofs`, `scripts/record-proofs.mjs`).
-
-Modules read no clock and no randomness, so identical inputs give
-byte-identical output; a module relying on them fails in QuickJS and in the
-conformance kit. The kit repeats each kind's characteristic call, which for a
-venue is `discoverPools`, not `buildCalls`, so it doesn't by itself show that
-a venue builds identical plans.
-
-## Further reading
-
-- `docs/THREAT-MODEL.md` — what the Guard defends against, and what it does not
-- `docs/WRITING-MODULES.md` — the module interface
-- `docs/DESIGN.md` — the contracts' design, the community window, and the
-  numbered decisions
-- `docs/KEEPER.md` — running a keeper, and its report
-- `docs/RELEASE.md` — the release checklist, and deploying the contracts
-- `docs/IPFS-RELEASE.md` — reproducible builds and publishing
-- `docs/WALKAWAY.md` — checking a copy of spDEX, and doing without it
-- `AGENTS.md` — the verify gate, and what each stage proves
+produced the expected block *hash* there; never move the pin to make a test
+pass. The forge tests pin the same block and move time only inside their own
+EVM. A fork can't prove a block it mined, so the registry's tests send real
+mainnet proofs, recorded for blocks up to the pinned one.

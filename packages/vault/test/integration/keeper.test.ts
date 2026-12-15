@@ -59,12 +59,12 @@ import {
   encodeClose,
   encodeCreateVault,
   encodeFund,
-  minGasPerAttempt,
   v1BuyFee,
   vaultBudget,
   vaultsCreatedBy,
   type VaultPlan,
 } from "../../src/index.js";
+import { minGasPerAttempt } from "../../src/keeper-plan.js";
 import {
   keeperConfig,
   keeperTick,

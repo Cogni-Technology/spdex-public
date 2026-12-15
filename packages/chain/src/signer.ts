@@ -8,9 +8,7 @@
  * keeper (packages/vault) cannot work that way, because a wallet will not
  * sign with nobody watching, which is the point of a wallet: it triggers due
  * vault buys unattended, from a key its operator gives it, in its own
- * process. spDEX never holds that key. (Before config version 8 an autopilot
- * plan's spending wallet in the browser signed here too; no release ever made
- * one, and its withdrawals were removed on 2026-10-02.)
+ * process. spDEX never holds that key.
  *
  * This file is only the arithmetic and the signature. No storage, no DOM, no
  * clock: where the key lives between buys, and who may ask for it, is the
@@ -518,11 +516,7 @@ export async function signPrepared(privateKey: Hex, tx: PreparedTransaction): Pr
 /**
  * The hash of a signed transaction: keccak256 of its bytes, lowercase.
  *
- * The same figure `signPrepared` returns, for bytes something else signed —
- * a wallet answering `eth_signTransaction`. Computed here rather than taken
- * from whoever the bytes are posted to, because a relay that reports a hash is
- * describing what it says it received; the hash of what was signed is known
- * before anything is sent, which is what lets a host record it first.
+ * The same figure `signPrepared` returns, known before anything is sent.
  */
 export function transactionHash(raw: string): Hex {
   if (typeof raw !== "string" || !/^0x([0-9a-fA-F]{2})+$/.test(raw)) {
@@ -530,65 +524,3 @@ export function transactionHash(raw: string): Hex {
   }
   return keccak256(raw.toLowerCase() as Hex).toLowerCase() as Hex;
 }
-
-// ── What a buy's gas can cost ─────────────────────────────────────────────
-
-/** A swap's gas limit, budgeted; see `estimateBuyGas`. */
-const SWAP_GAS = 350_000n;
-/** An exact-amount approval's gas limit, budgeted; see `estimateBuyGas`. */
-const APPROVE_GAS = 70_000n;
-const NATIVE_BUY_GAS = SWAP_GAS;
-const TOKEN_BUY_GAS = SWAP_GAS + APPROVE_GAS;
-
-/**
- * Gas budgeted for one buy, for stating what a plan's network fees can come
- * to before it starts (the Recurring form's "up to" figure).
- *
- * A bound on the *gas limits* one single-leg buy's transactions carry (the
- * estimate plus the default 20% headroom), because the limit — not the gas
- * actually used — is what the paying wallet must be able to cover for the buy
- * to be accepted at all. `buys × estimateBuyGas(kind) × maxFeePerGas` is
- * therefore the most a plan's buys can cost in fees for as long as fees stay
- * at or under that `maxFeePerGas`, which already allows the base fee to
- * double.
- *
- * The figures are measurements, not guesses. Measured with `eth_estimateGas`
- * against the pinned fork, from a fresh spending wallet paying a recipient
- * that held none of the token bought (the dearer case — its balance slot goes
- * from zero to non-zero), at buy sizes from 0.01 to 1 ETH or its worth in the
- * token sold:
- *
- * - **native** (one swap, value attached): ETH→SPX and ETH→USDC through
- *   Uniswap v2, v3 0.3% and v3 1% estimated 155,881–267,786 gas, the top of
- *   that being 1 ETH through the thin v3 1% SPX pool, crossing ticks. With
- *   20% headroom, rounded up as `prepareTransaction` rounds, the worst is
- *   321,344; budgeted at **350,000**.
- * - **token** (an exact-amount approval, then the swap): approvals estimated
- *   46,052 (WETH), 46,886 (SPX) and 55,949 (USDC, whose proxy makes it the
- *   dearest), so 67,139 with headroom; token-in swaps (SPX→ETH, SPX→USDC,
- *   USDC→SPX, USDC→ETH, WETH→SPX) estimated 150,554–213,802, inside the native
- *   figure. Budgeted at 350,000 + 70,000 = **420,000**. Every token buy needs
- *   its own approval because the Guard caps each one at the amount being sold.
- *
- * `packages/chain/test/integration/local-key.test.ts` holds a native
- * and a token buy's prepared limits under these on the fork, so a change that
- * made buys dearer fails there rather than in a stalled plan.
- *
- * What it does not cover, stated so nobody has to find out:
- * - **A split buy.** Each leg is its own transaction, so a buy the router
- *   splits into k legs costs about k times this.
- * - **A buy large against its pool.** Crossing many ticks is what makes a v3
- *   swap dear: 10 ETH through the v3 0.3% SPX pool estimated 333,800, and a
- *   sale that emptied most of the thin v3 1% pool's ether side estimated over
- *   800,000.
- *
- * Neither can overspend: every buy is still prepared against the real chain,
- * and the wallet that pays shows its own fee before anything is signed. The
- * figure is a statement made in advance, not a limit.
- */
-export function estimateBuyGas(kind: "native" | "token"): bigint {
-  if (kind === "native") return NATIVE_BUY_GAS;
-  if (kind === "token") return TOKEN_BUY_GAS;
-  throw new Error(`no gas budget for a buy of kind ${String(kind)}`);
-}
-

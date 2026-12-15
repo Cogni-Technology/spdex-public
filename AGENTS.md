@@ -32,9 +32,7 @@ runs `--strict`.
 | `unit` | Logic is wrong (mocked RPC, no network) |
 | `integration` | Logic disagrees with the real chain (pinned fork) |
 | `contracts` | The vault contracts break a rule their forge tests pin, on a mainnet fork at the pinned block (registry included: real recorded proofs, false ones, fuzzed headers and trie nodes); or `packages/vault/src/artifacts.ts` is stale: the addresses the app and keeper ship aren't what the source builds to, a frozen source (`packages/vault/releases/v1`) no longer builds to its deployed addresses, or `deployments.json` isn't what this build makes of it. Runs `build-artifacts.mjs --check`, then `forge test`. Skips without `forge` or `SPDEX_FORK_RPC_URL`. The forge tests fork from that endpoint themselves, so a rate limit (HTTP 429) fails the stage with no assertion failing: read the output before believing a red |
-| `conformance` | A module violates the interface, or escaped its sandbox |
-| `parity` | Native and QuickJS runtimes disagree on fixture modules of every loadable kind. Shipped modules check their own parity: tip list, tracker and scheduler in `unit` (whole outputs), venues in `integration` (pool discovery and quotes, not the calls that get signed) |
-| `redteam` | **The Guard let a malicious plan through**: a swap, a tip, a scheduled buy, a vault transaction (a creation above the fee ceiling, a **Trigger now** paying anyone but the owner, a `prove` sent anywhere but the release's registry, carrying ether or built on the wrong block), or a Help run batch paying anyone but the account; or a disagreeing second opinion was talked out of refusing, or a silent one made a plan more signable than one service alone. Also fails when the Engine builds a Guard class the second-opinion structural test doesn't know. **Never ship this red.** |
+| `redteam` | **The Guard let a malicious plan through**: a creation that isn't the plan's vault or is above the fee ceiling, money sent anywhere but a factory or the account's own vault, a close that pays someone else, a **Buy now** paying anyone but the owner, or anything that is none of the four transactions. Also fails when the app gains a second way to send a transaction, asks for any other signature, or builds another Guard (`apps/web/test/redteam`). **Never ship this red.** |
 | `reproducible` | Two release builds disagree, so a published CID can't be checked against the source |
 | `e2e` | The app is broken in a real browser against a real fork |
 
@@ -51,10 +49,7 @@ runs `--strict`.
   and move time with `vm.warp`, inside each test's EVM. No test moves the
   shared fork's clock (`evm_increaseTime`, `anvil_setTime`): a timing edge
   that needs it belongs in forge. The shared fork's clock runs on with the wall
-  clock, and Chainlink's answers count as unknown at five days old
-  (`FX_MAX_AGE_SECONDS`), so a fork up for about four days shows every currency
-  but dollars as unavailable (`e2e/money.spec.ts` checks this first). Restart
-  `pnpm anvil:fork`; never bump the block.
+  clock.
 - **Keeper tests on the shared fork** (integration, e2e, `pnpm keeper:smoke`)
   use fresh keys, an allowlist of their own vaults (`vaults`,
   `SPDEX_KEEPER_VAULTS`, or the Compose fork profile's `SPDEX_FORK_VAULTS`),
@@ -75,95 +70,51 @@ runs `--strict`.
     fork's head. A fork that has mined about 8,000 blocks can no longer prove
     the recorded blocks: restart it, never bump the block. A proof lasts 30
     days from its block's time, by the fork's clock.
-  - An eligible address that never signs (a keeper's or batch's `rewardTo`)
+  - An eligible address that never signs (a keeper's `rewardTo`)
     is a real holder, proven from its recorded proof by a fresh key. Read
     `validUntil` first: on a reused fork it is proven already, and the same
     proof again reverts `NotNewer`.
-  - An eligible address that must sign (Help run's connected wallet) is a
-    fresh key that buys at least 690 SPX with a real swap on the fork, then has
-    its `validUntil` written with `anvil_setStorageAt` (registry slot 0, at
-    `keccak256(abi.encode(key, 0))`, pinned by
-    `test_validUntilIsMappingSlotZero`; `writeEligibleOnFork` in
+  - An eligible address that must sign is a fresh key that buys at least 690
+    SPX with a real swap on the fork, then has its `validUntil` written with
+    `anvil_setStorageAt` (registry slot 0, at `keccak256(abi.encode(key, 0))`,
+    pinned by `test_validUntilIsMappingSlotZero`; `writeEligibleOnFork` in
     `packages/testing/src/vaultFork.ts`). That is the only write to the
     registry a test may make, only for a fresh key: never for a real holder,
     never to SPX's balances, never to code.
-  - anvil's `finalized` block is its head − 64: a mainnet block, so provable,
-    only until 64 blocks are mined. A browser test that proves pins
-    `finalized` to a forked block with `page.route`.
   - A community window's edges are forge's (`vm.warp`); on the fork, exactly
     one integration case waits a 60-second window out in real time.
   - The mainnet smoke rehearsal runs on its own fork of today's chain, never
     this one (`docs/MAINNET-SMOKE.md` says what it writes there).
-- **A second opinion on the fork** is the same fork under its other host name
-  (`http://127.0.0.1:8545` and `http://localhost:8545`). Two forks of the
-  pinned block are not an agreeing pair once either has mined: their histories
-  differ, and the Guard is right to refuse them. A second service that lies,
-  lags or goes quiet is made in the test (an in-process JSON-RPC proxy,
-  `packages/guard/test/integration/proxy.ts`, or `page.route` in e2e), never by
-  changing a fork. Help run tests trigger only vaults they created from fresh
-  keys, and untick every other vault the panel lists before sending.
-- **Modules read no clock or randomness.** The sandbox has neither, so relying
-  on them fails in QuickJS and in the conformance kit. Identical inputs must
-  give byte-identical output. The kit repeats each kind's characteristic call
-  (for a venue, `discoverPools`, not `buildCalls`); `parity` compares built
-  calls across runtimes for a fixture venue only, not the shipped ones.
+- **Two services on the fork** are the same fork under its two host names
+  (`http://127.0.0.1:8545` and `http://localhost:8545`): the built-in
+  connection and the public one it falls back to. A service that lies, lags or
+  goes quiet is made in the test with `page.route`, never by changing a fork.
 
 ## Architectural rules that are not negotiable
 
-1. **Modules never touch the signer, the network, storage, or the DOM.** They
-   propose; the host performs. If you are widening `VenueContext` to let a
-   module do something directly, that is the bug.
+The principle under all of them: nothing we run can move or freeze anyone's
+money; nothing we run is required; nothing we run records who you are;
+nothing we embed may do what we may not, unless the person picks it by name.
 
-2. **The Guard is not optional and has no bypass.** Every `TxPlan` reaches the
-   signer through it, native runtime included: a native module is faster,
-   never more trusted.
-   - **The oracle only warns.** It can never refuse a plan: an oracle that can
-     block swaps is worth attacking into blocking them. Never promote
-     `ORACLE_DIVERGENCE` to a violation.
-   - **Tips** go through `TipGuard`, though the host composes them: "we wrote
-     it" is no exemption. `MAX_TOTAL_TIP_BPS` is a constant, never a setting.
-     A batch of tips through Permit2 adds a signature and a standing Permit2
-     permission, asked once and after the signature (so a wallet that can't
-     sign typed data is never asked for it); both go through `TipGuard`
-     (`checkSignature`, `checkPermission`) before the wallet is asked. A
-     signature request moves money as surely as a transaction.
-   - **Scheduled buys** go through `ScheduledBuyGuard`, which wraps the Guard
-     rather than adding an option to it. A scheduled buy is never signed
-     `unverified`, and `MIN_DCA_INTERVAL_SECONDS` is a constant.
-   - **Vault transactions** go through `VaultGuard`: the four the host
-     composes (create, fund, close, trigger), a batch of other people's due
-     buys sent from the person's wallet (Help run the network), and `prove`
-     (a proof that an address held 690 SPX, sent to the release's registry).
-     One that sends ether is never signed `unverified`, whatever
-     `requireSimulation` says.
-     - **Trigger now** is `execute(owner)` sent by the owner; the Guard
-       refuses any other `rewardTo` or sender. (A vault from the earlier test
-       deployment takes `execute()`.)
-     - **A batch** is never signed `unverified`; is offered only with private
-       sending and only when its buy fees cover its network fee; takes only
-       vaults whose source takes `rewardTo`; pays nobody but the account (its
-       `rewardTo`); goes only to the newest batcher, at the gas per vault the
-       host encodes; and lists only vaults the Guard has proved, from the
-       host's per-vault claims (owner, nonce, terms), to be where a listed
-       factory put them, since the batcher calls whatever it is given. The
-       rest: `docs/THREAT-MODEL.md`, "Helping run the network".
-     - **A `prove`** is refused unless it goes to the release's registry,
-       carries no ether, and its header hashes to that block's hash as the
-       network service reports it, with both halves of the proof tied to the
-       header's state root. It is simulated like any other; since it moves no
-       money and a false proof only reverts, it follows `requireSimulation`
-       and may be signed `unverified`.
-   - **The second opinion** (`guard.secondOpinion.url`) is part of the Guard:
-     every Guard the Engine builds that simulates runs through
-     `AgreeingSimulationProvider` when one is set, and a structural red-team
-     test fails on one it doesn't know. The second opinion is *unavailable*
-     ("Checked on one service", `unverified`) only when the second service
-     itself fails: nothing the main service reports or fails to answer can
-     produce that state, and a disagreement is a refusal on every path. Never
-     let `unavailable` pass where a path never signs unchecked: under
-     `requireSimulation`, a Permit2 permission, a vault transaction that sends
-     ether, a batch, a scheduled buy. How the two are compared, and what they
-     don't cover: `docs/THREAT-MODEL.md`, "A second opinion".
+Rules 1 and 3 governed modules and went with them (`docs/SPEC-VAULT-ONLY.md`,
+section 4). The others keep their numbers.
+
+2. **The Guard is not optional and has no bypass.** Every transaction reaches
+   the signer through `VaultGuard`: create, fund, close, and Buy now. One that
+   sends ether is never signed `unverified`.
+   - Closing and buying send no ether, so they may be signed `unverified` when
+     the service can't test-run one: a person must always be able to leave.
+   - **Buy now** is `execute(owner)` sent by the owner; the Guard refuses any
+     other `rewardTo` or sender. (A vault from the earlier test deployment
+     takes `execute()`.) The app has no button for it for now (the owner's
+     choice, 2026-12-15): keepers make every buy. The Guard, the encoders and
+     their tests keep it, so bringing it back is a button.
+   - The Guard computes a factory's address from its code, and a vault's from
+     its owner, terms and nonce. It never takes one from a read.
+   - The app has one way out: `sendVaultTx` (`lib/vault.ts`) checks, then
+     `lib/submit.ts` asks the wallet. It asks for no signature of anything else:
+     no message, no typed data, no approval. `apps/web/test/redteam` reads the
+     source for both.
    - **The keeper** has no Guard, but the same idea bounds it: it signs only
      what `assertKeeperMaySign` (`keeper-send.ts`) allows, none of it carrying
      ether, and throws before the key is used for anything else:
@@ -177,55 +128,38 @@ runs `--strict`.
      only vaults it has proven its factory's clones (address recomputed from
      owner, terms and nonce: `proveClones`, `keeper-read.ts`), never on an
      endpoint's word.
-   - **Trackers** are never in the path of a signature: their output is
-     display-only, and every figure degrades to *unknown*, never zero. No
-     routing decision reads one. Collective DCA (`packages/vault/src/platform.ts`)
-     is host code under the same rule.
-   - **Money rates** (spDEX's 10-minute average for dollars, Chainlink's feeds
-     for 16 other currencies) are display too, with one narrow exception: an
-     amount typed in money is sized, once and visibly, into the token amount
-     that is quoted, saved and signed. The Guard judges token amounts only;
-     a rate never refuses or changes a plan. Never re-size a saved plan from a
-     rate: a plan is its token amount.
 
-3. **The capability broker is additive-only.** Add capabilities; never change
-   an existing signature. A module written for an older host must still load
-   on every newer one.
-
-4. **No telemetry, analytics, or error reporting.** Not behind a flag. Every
-   request the app makes goes to the network service in use (the one the
-   person chose in Welcome's first step, Connect to Ethereum, or Settings'
-   Change service; the built-in one the disclaimer names is among the choices
-   and never used without asking) or the relay the person chose. A link the person clicks is fine; a fetch anywhere else is not, nor a
-   remote image, font, script or frame.
-   - The mechanical check is partial. `apps/web/src/no-requests.test.ts` (in
-     `unit`) parses the app's, host packages', module SDK's and first-party
-     modules' source, and fails on any reference to `fetch`, `XMLHttpRequest`,
-     `WebSocket`, `EventSource` or `sendBeacon` (a call, or one kept to call
-     later), on `new Image(` beyond its allowed list (counted per file), and
-     on a notification that would fetch an icon. It can't see a request made
-     another way (a remote `src`, a stylesheet `url()`, a name built at run
-     time), there is no lint rule, and the CSP leaves `connect-src` open so
-     users can choose any endpoint. Check every new request against the rule
-     yourself, and add an allowance to that test only with where it goes.
-   - Proving is no exception: the header and `eth_getProof` come from the
-     service in use. When it refuses `eth_getProof`, the app shows the
-     requests to run against another service and checks what is pasted
-     against its own; it never fetches them itself.
+4. **No telemetry, analytics or error reporting, ever.** Every request goes to
+   the release's built-in connection or the public service it falls back to,
+   both named in the disclaimer and in the footer, or to a wallet or on-ramp
+   the person opened with a button that names it. Nothing is read before the
+   disclaimer is accepted. The app adds no third service without a change to
+   this rule.
+   - Nobody is asked to choose a connection. `lib/connection.ts` uses the
+     built-in service at the origins its key is allowlisted to and the public
+     one everywhere else, and moves to the public one for the rest of a visit
+     when the built-in one is in trouble. A transaction is read, checked and
+     handed to the wallet over one service (`Connection.pin`), never two.
+   - A link the person clicks is fine; a fetch anywhere else is not, nor a
+     remote image, font, script or frame.
+   - Two mechanical checks. The built page's CSP opens `connect-src` to exactly
+     the two services the build names (`connectOnly`, `apps/web/vite.config.ts`).
+     `apps/web/src/no-requests.test.ts` (in `unit`) parses the app's and the
+     packages' source, and fails on any reference to `fetch`, `XMLHttpRequest`,
+     `WebSocket`, `EventSource` or `sendBeacon`, or `new Image(`, beyond its
+     allowed list (counted per file). Add an allowance only with where it goes.
    - The keeper and its report are operator tools: they contact only the
      endpoints their operator configures (an optional dead-man's-switch URL
      included), and the app never contacts a keeper. `index.ts` never
-     re-exports them, except the keeper's pure planning in `keeper-plan.ts`
-     that Help run uses (`selectBatch`, `batchGasLimit`, `modelBatchGas`,
-     `earliestBuyAt`, the community window's arithmetic `slotStartAt`,
-     `dueSinceAt`, `communityWindowEndsAt`, `inCommunityWindow`, `urgentFrom`,
-     and their constants). It reads nothing, signs nothing, and imports only
-     types, the artifacts and the fee. Nothing under `apps/web` imports
+     re-exports them, and nothing under `apps/web` imports
      `@spdex/vault/keeper` or any other keeper module. `boundaries.test.ts`
      pins both.
 
-5. **No backend.** The app is a static bundle. If a feature seems to need a
-   server, it needs a module or a different design.
+5. **No backend that anything depends on.** The app works fully with every
+   spDEX helper gone. A helper is stateless, open source, reproducible and
+   self-hostable. It holds no accounts, key shares, funds or gas wallet, and
+   cannot change, delay or block a transaction. A feature that needs any of
+   those needs a different design. The app itself is a static bundle.
 
 6. **No contract anyone controls.** The vault, its factory, the batcher and
    the SPX holder registry (`packages/vault/contracts`) have no owner, admin,
@@ -285,8 +219,7 @@ runs `--strict`.
      sweep. Its `earned` is how much `rewardTo`'s WETH rose during the call,
      which nothing listed can inflate without paying it, so it trusts no
      vault's answer. It calls whatever it is given: the keeper lists only
-     vaults a listed factory's list names, and the Guard checks every vault in
-     a batch the app sends. Each vault's gas is the caller's (`gasPerVault`,
+     vaults a listed factory's list names. Each vault's gas is the caller's (`gasPerVault`,
      `MIN_EXECUTE_GAS` to `MAX_EXECUTE_GAS`), so a fork that reprices a buy
      needs a new figure in the app and keeper, never a new batcher.
      `minRewards` is a condition the caller sets on its own transaction; a
@@ -370,17 +303,12 @@ runs `--strict`.
 ## Layout
 
 ```
-packages/core       types + zod schemas (TxPlan is a signable intent, not a fire-once object)
-packages/chain      Multicall3 (pinnable to a block), httpRpc, SimulationProvider, TWAP oracle,
-                    fx.ts (Chainlink's 16 currency feeds and USDC/USD in one call), a local-key
-                    signer (the keeper's), header.ts (a header rebuilt as RLP and checked against
-                    its block's hash; `eth_getProof`), scripts/fx-bands.ts (`pnpm fx:bands`)
-packages/guard      static checks → simulation → oracle cross-check; tip, scheduled-buy and vault
-                    paths (batch and `prove` included); second-opinion.ts (each test-run on two
-                    services, compared)
-packages/host       capability broker, runtimes/{native,quickjs}, KIND_SPECS (a row per kind)
-packages/router     split routing (host-side on purpose: it decides where money goes)
-packages/config     versioned SpdexConfig (v9) + migrations + presets + auto-buy plan edits
+packages/core       the plan (dca.ts), a call, the Guard's refusals and verdict, addresses
+packages/chain      Multicall3, httpRpc, the simulation provider, the price average (oracle.ts),
+                    a local-key signer (the keeper's), header.ts (a header rebuilt as RLP and
+                    checked against its block's hash; `eth_getProof`)
+packages/guard      VaultGuard: what is provable without the chain, then the simulated effects
+packages/ui         the skin's components
 packages/vault      contracts/ (Solidity 0.8.33, unaudited: SpdexVaultFactory, SpdexDcaVault,
                     SpdexVaultBatcher, VaultLimits, SpxHolderRegistry; vendor/optimism: Optimism's
                     MIT trie and RLP verifier, pinned to a commit); releases/v1/ (the earlier test
@@ -388,47 +316,33 @@ packages/vault      contracts/ (Solidity 0.8.33, unaudited: SpdexVaultFactory, S
                     (mainnet proofs, recorded by scripts/record-proofs.mjs); deployments.json
                     (append-only record); src/artifacts.ts (generated, never hand-edited);
                     src/releases.ts (each release's source, features, factory and batcher);
-                    src/index.ts (encoders, readVault, availability, turns, findVaultsByOwner, the
-                    factories' lists); src/registry.ts (eligibility; building, checking and
-                    pasting a proof; `encodeProve`; app and keeper); src/fee.ts (the buy fee);
-                    src/batcher.ts; src/platform.ts (Collective DCA, and which buys are due for
-                    Help run; host code); keeper-plan's pure selection, re-exported for Help run.
+                    src/index.ts (encoders, readVault, availability, turns); src/factoryLists.ts
+                    (the factories' lists and their vaults' owners); src/registry.ts (eligibility;
+                    building a proof; `encodeProve`); src/fee.ts (the buy fee); src/batcher.ts.
                     Behind `@spdex/vault/keeper` only, never imported by the app: src/keeper.ts
-                    (the tick) with keeper-plan, -send (the one nonce manager), -state, -log,
+                    (the tick) with keeper-plan, -read, -send (the one nonce manager), -state, -log,
                     -config; src/report.ts; scripts/keeper.ts (`pnpm keeper`), keeper-report.ts
                     (`pnpm keeper:report`), keeper-health.mjs, keeper-smoke.mjs (`pnpm keeper:smoke`)
+packages/testing    scripted simulations and logs, fork helpers (src/vaultFork.ts: releases, the
+                    recorded holder, an eligible fresh key; imported by path), headless EIP-1193 wallet
 docker/keeper       the keeper's image and Compose file (keeper, report, a fork-only profile);
                     docs/KEEPER.md runs it
-packages/module-sdk authoring kit + conformance suite (MIT; the rest is AGPL)
-packages/testing    anvil fixtures, fork helpers (src/vaultFork.ts: releases, the recorded holder,
-                    an eligible fresh key; imported by path), headless EIP-1193 wallet
+e2e                 the browser suite, at phone size, on the pinned fork
 e2e-mainnet         the mainnet smoke suite (docs/MAINNET-SMOKE.md); not a gate stage
-modules/            first-party modules; same interface as any stranger's
-  venue-uniswap-v2/v3    kind: venue
-  tiplist-spx-community  kind: tiplist — no capabilities, no contracts
-  tracker-pool-stats     kind: tracker — chain:read on three token contracts
-  scheduler-dca          kind: scheduler — no capabilities, no contracts
-apps/web            Vite SPA
-  lib/dca             auto-buy runner, ledger, vault.ts (reads, the four transactions, Trigger now,
-                      chain time), factoryListSearch.ts (finding vaults by owner() when log
-                      searches are refused), advisory.ts (decision 31's notice: null until needed)
-  components/dca      the auto-buy screens, driven by lib/dca/useAutoBuy.ts
-  lib/money           amounts typed in 17 currencies (parse, size, convert), rates, number styles
-  lib/records         Your activity, its CSV and statement
-  lib/reminders       calendar files, the buy-due and proof-lapse notifications
-  lib/finality.ts     + components/trust: the Sent → Included → Final badge
-  lib/culture         Welcome, Your stack, the "I bought" card, #receipt=, sayings, preset amounts
-  lib/tour.ts         + components/tour: the first-visit tour (the welcome card, then a spotlight
-                      on one place at a time); its first stop is Welcome's first step, Connect
-                      to Ethereum (FirstRun.tsx `ServiceChoices`); the card's picture and its
-                      licence: assets/tour/README.md
-  lib/network         Collective DCA; Help run the network (batch.ts: due buys from the person's
-                      wallet, private sending only, in-window only for an eligible wallet);
-                      Community keeping (keeping.ts: eligibility, Prove my SPX, Prove another
-                      address, paste a proof); the second-opinion setting; Trust and exits
-  lib/quoteRefresh.ts a One-time price kept current: 30 s, 10 times, visible tab only
-  lib/links.ts        release addresses and build settings, never guessed
-  lib/download.ts     every file the app hands over
+apps/web            Vite SPA, one page
+  App.tsx             the page; lib/useAutoBuy.ts drives it (reads every 30 s, one operation at a time)
+  components          BuyForm, VaultCard, GetWallet, GetEth, WalletPicker, DisclaimerGate, Footer
+  lib/connection.ts   the built-in connection and its public fallback; `pin()` for one operation
+  lib/engine.ts       the Guard, wired to one service
+  lib/vault.ts        availability, figures, the four transactions, `sendVaultTx`, past buys
+  lib/vaultList.ts    finding an account's vaults from the factories' lists
+  lib/creation.ts     the vault being created, remembered so a reload never makes a second
+  lib/form.ts         amounts typed in dollars or ETH, the summary, the ETH kept back for closing
+  lib/submit.ts       the one place the wallet is asked to send
+  lib/wallets.ts      which wallet the page talks to (EIP-6963); walletLinks.ts: a phone's links into
+                      wallet apps; watchAsset.ts: Show SPX in my wallet
+  lib/disclaimer.ts   its text and version; nothing is read before it is accepted
+  lib/links.ts        build settings, never guessed
   no-requests.test.ts rule 4's check
 ```
 
@@ -451,6 +365,8 @@ pnpm verify --strict
 - `pnpm keeper` needs Node 22.15 or later. Running a keeper, its report and
   the Docker image: `docs/KEEPER.md`. `pnpm keeper:smoke` checks the image end
   to end against the local fork (needs Docker); it is not a gate stage.
+- `pnpm dev:fork` serves the app on the local fork; `pnpm dev:web` is the app on
+  Ethereum.
 - `pnpm mainnet:smoke` (`docs/MAINNET-SMOKE.md`) drives the published app with
   three agent wallets against Ethereum, or against its own fork of today's
   chain (`pnpm mainnet:smoke:fork`, :8547, never the pinned one). It is not a

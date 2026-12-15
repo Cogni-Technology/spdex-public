@@ -1,6 +1,6 @@
 # RPC runbook
 
-How the built-in network service is set up, and what to do when its key leaks
+How the built-in connection is set up, and what to do when its key leaks
 or runs out.
 
 ## The premise: the key is public
@@ -17,34 +17,29 @@ month), or keep the site working once someone has drained the month.
 
 ## How the app uses it
 
-- **Every visitor chooses.** After the disclaimer, in Welcome's first step,
-  Connect to Ethereum (where the first-visit tour starts), a visitor uses a
-  service of their own (Alchemy's sign-up walked through in a fold) or, beside
-  it, the built-in service: only where a key is built in
-  (`VITE_SPDEX_DEFAULT_RPC_URL`) and the page is at one of
-  `VITE_SPDEX_CANONICAL_ORIGIN`'s origins, or anywhere if the build names none
-  (`bundledRpcAvailable`, `apps/web/src/lib/store.ts`). On an IPFS gateway, a
-  self-hosted copy or a fork the key wouldn't work, so it isn't offered, and
-  the free public service is offered in its place. Nothing is sent to either
-  until it is picked.
-- **What is chosen stays chosen.** Settings' Change service shows the chooser
-  as a page of its own (a key of their own, the public service, and last, as
-  a quiet link, the built-in service), keeps the current service until another
-  is chosen, and never brings the built-in one back on its own.
-- **"Built-in" means this copy's key, never a saved one.** A browser that saved
-  an older build's key uses this build's from its next load, so a rotation
-  reaches returning visitors by itself. The swap is never saved
-  (`builtInServiceInUse`): two tabs of different builds would otherwise
-  overwrite each other's key without end. Exported settings and share links
-  leave the built-in address out.
-- **It never switches operator by itself.** When the built-in service fails,
-  the app says so and offers the public service as a button. That is another
-  operator, and it usually can't test-run (`eth_simulateV1`): without that the
-  Guard falls back to static checks and shows **UNVERIFIED** in bold.
-  Test-running every swap is what the built-in service buys.
-- **The operator sees you.** The disclaimer, Welcome's first step, Settings →
-  Network service and the glossary all say that the service in use sees the
-  person's IP address and queries.
+Nobody chooses a connection, and there is no setting (`AGENTS.md`, rule 4;
+`apps/web/src/lib/connection.ts`).
+
+| Where the app is opened | What it uses |
+|---|---|
+| One of `VITE_SPDEX_CANONICAL_ORIGIN`'s origins | The built-in service, `VITE_SPDEX_DEFAULT_RPC_URL` |
+| Anywhere else: an IPFS gateway, a copy | The public service, `VITE_SPDEX_PUBLIC_FALLBACK_RPC_URL` |
+| Any origin, when the built-in service refuses, is over its limit or doesn't answer | The public service, for the rest of the visit |
+
+- **A build that names no origin** uses the built-in service everywhere: only for
+  development.
+- **Nothing is sent to either** until the disclaimer is accepted. It names both
+  providers, and the footer names the one in use and says it can see the
+  visitor's IP address. Change a provider here and change the disclaimer with it.
+- **Never in the middle of a transaction.** One is read, checked and handed to
+  the wallet over one service. If that service fails on the way, nothing is sent,
+  and the next press reads and checks everything again on the other.
+- **The public service must answer `eth_simulateV1`.** Without it the Guard can't
+  check a transaction that sends ether, so nobody could start an auto-buy through
+  it. `ethereum-rpc.publicnode.com` answered it on 2026-12-15. It refuses old
+  event logs, so past buys may be missing there; the card says so.
+- **A rotation needs a new build.** The key is never saved in a browser, so a
+  visitor has the new one from their next load.
 
 ## Alchemy setup
 
@@ -113,43 +108,8 @@ honestly, `curl` sets it to anything.
   contract, and not `eth_estimateGas`, `eth_getBalance` or
   `eth_sendRawTransaction`.
 - Multicall3 has to be on it, and Multicall3 calls any contract for anyone.
-- It breaks things the app reads directly: 24-hour volume (three SPX pools'
-  logs), tip names (the ENS registry and any resolver), the check on a new tip
-  address, the warning when your wallet forwards what it receives (a code read
-  of your own address), a vault's history and the check that a creation went
-  through (the new vault, which no list can name), and Help run the network,
-  which hides itself when the batcher's code can't be read. Whether it touches
-  `eth_getProof` is *unverified*.
-
-If you add it anyway, list all of these and accept that those features
-degrade:
-
-```
-0xca11bde05977b3631167028862be2a173976ca11  Multicall3
-0x000000000022d473030f116ddee9f6b43ac78ba3  Permit2
-0xe0f63a424a4439cbe457d80e4f4b51ad25b2c56c  SPX6900
-0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2  WETH
-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48  USDC
-0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45  SwapRouter02
-0x7a250d5630b4cf539739df2c5dacb4c659f2488d  Uniswap v2 Router02
-0xbf40f0fb41e5ee1194173545749d80c4651bac32  SpdexVaultFactory
-0xd1f8327aa8398997bd88165f420412c703ebfed0  SpdexVaultBatcher
-0x2c7f732a453fe0a4a65f36ac564ff16007b5610d  SpxHolderRegistry
-0xe4a1410a9ee0833d41e7514306e65ad729b7199e  SpdexVaultFactory, earlier test deployment
-0x52c77b0cb827afbad022e6d6caf2c44452edbc39  SPX pool (volume)
-0x7c706586679af2ba6d1a9fc2da9c6af59883fdd3  SPX pool (volume)
-0x00ed26e794b949e18b142f9108429b74ce08ac99  SPX pool (volume)
-0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e  ENS registry
-0x201a4f5c79f5796df045e82b1057d074e8b85ec1  donation address (its code check)
-```
-
-The earlier test deployment's factory is listed because the app still searches
-it for a person's vaults (`eth_getCode`, `eth_getLogs`). Anything read through
-Multicall3 needs no entry (Chainlink's feeds, QuoterV2, the Uniswap v2 and v3
-factories, Collective DCA). Whether the list judges only the top-level `to`,
-and how it treats an address array in `eth_getLogs` or a call with no `to`, is
-*unverified*: test with step 5 before relying on it. A new venue module's
-contracts go here too.
+- It breaks things the app reads directly: a new vault's code and event logs,
+  at addresses no list can name.
 
 **Allowlist IPs: leave it empty.** Visitors come from everywhere; any entry
 refuses all of them.
@@ -170,8 +130,8 @@ below Enterprise limits an app.
 - 300 CU/s for everyone together, over a 10-second window: about four or five
   fresh page loads every ten seconds before Alchemy answers "busy" (it may
   allow more when it has capacity).
-- `eth_getLogs` ranges of 10 blocks on Ethereum: 24-hour volume and vault
-  history read a shorter window, and say so.
+- `eth_getLogs` ranges of 10 blocks on Ethereum: past buys reach back only a
+  little, and the card says so.
 - No alerts, and an hour of request logs.
 
 **For a public launch: Pay As You Go, with a Usage Limit.** (Alchemy's older
@@ -213,7 +173,7 @@ curl -sS -X POST "$U" -H 'content-type: application/json' -H "Origin: $O" --data
 # The browser's preflight: expect access-control-allow-origin: $O
 curl -sS -i -X OPTIONS "$U" -H "Origin: $O" -H 'Access-Control-Request-Method: POST' | grep -i '^access-control'
 
-# Prove my SPX's read: expect a "result" holding "accountProof", not an "error".
+# A keeper's proof, only if a keeper uses this key: expect a "result" holding "accountProof".
 curl -sS -X POST "$U" -H 'content-type: application/json' -H "Origin: $O" --data '{"jsonrpc":"2.0","id":1,"method":"eth_getProof","params":["0xE0f63A424a4439cBE457D80E4f4b51aD25b2c56C",["0x2cd15052f745ae9a174ed167090c02aab286845a4a6c734be356630a513bcdd9"],"finalized"]}' | head -c 200; echo
 ```
 
@@ -231,22 +191,10 @@ sees only "Failed to fetch".
 
 ## What a visit costs
 
-Measured on the local fork at Alchemy's published prices, counting only the
-app's own requests:
-
-| | Requests | Compute units |
-|---|---|---|
-| First load, no wallet | 21 | about 626 |
-| A minute idle, no price on screen | 0 | 0 (nothing polls) |
-| One price (0.05 WETH → SPX) | 8 | about 202 |
-| A price left on screen, estimated from the line above | up to 80: 10 refreshes over 5 minutes, only while the tab is visible | about 2,000 |
-| A swap, estimated from the code | | about 130–200, plus 650–750 while Sent → Included → Final is watched (about 15 minutes) |
-
-So a visit that looks and gets a price is about 830 CU, and one that swaps
-about 1,700. On Free that is roughly 36,000 look-and-price visits or 17,000
-swapping visits a month. A visit that leaves its price on screen for the whole
-five minutes is about 2,800 CU, roughly 10,600 a month on Free. On Pay As You
-Go, about $0.44 per 1,000 of the first and $0.90 per 1,000 of the second.
+Not measured yet for this app. It reads prices, fees and, with a wallet
+connected, the account's vaults on load and every 30 seconds while the page is
+open; starting or stopping adds a few reads and one `eth_simulateV1`. Measure it
+from the dashboard in the first days, and set the limit from that.
 
 Abuse: a script at Free's 300 CU/s empties the month in about 28 hours; at Pay
 As You Go's 10,000 CU/s it spends about $18.90 an hour, so a $50 Usage Limit
@@ -255,27 +203,12 @@ the month turns or the limit is raised.
 
 ## When the key is busy or capped
 
-What people see (`apps/web/src/lib/errors.ts`, `packages/chain/src/reader.ts`):
+The app moves the visit to the public service by itself, and the footer then
+names that one. People can go on; you lose the built-in service's longer logs.
+The **Error Rate** alert is what tells you. Raise the limit or rotate the key.
 
-- **Busy for a moment** (over the account's CU/s): where the browser can read
-  the 429, the request is retried once after 1.2 seconds. Then the page says
-  "The network service is busy" (the built-in service "is shared by everyone
-  using this copy … Try again in a minute"), or, where the browser couldn't
-  read the answer at all, "spDEX's built-in network service didn't answer. It
-  may be busy …", and only then offers another service. Nothing sticks: the
-  Markets tile says "unknown" (never "no markets found") and asks again a
-  minute later, and the next price or swap asks afresh. The status panel says
-  BUSY or OFFLINE only when its own read (on load, or ↻ Read now) meets the
-  limit; it doesn't poll, so it can say ONLINE beside the message.
-- **Capped for the month**: Alchemy answers HTTP 429 "Monthly capacity limit
-  exceeded" (its documentation says 403) *without* CORS headers, so the browser
-  sees "Failed to fetch" and the page shows the "didn't answer" message on
-  every request. Raise the limit or rotate to a fresh app; a visitor can only
-  choose another service.
-- **Refused** where the page can read it (401, 403, a key not allowlisted for
-  the origin, deleted, or out of its month): a notice, "The built-in network
-  service isn't working here", with its answer, and two buttons: **Use a free
-  public service** (which usually can't test-run) and **Choose a service**.
+If the public service fails too, the page says it can't reach Ethereum, and that
+vaults keep their rules and their money.
 
 ## Build-time wiring
 
@@ -288,9 +221,7 @@ VITE_SPDEX_PUBLIC_FALLBACK_RPC_URL=https://ethereum-rpc.publicnode.com
 Write each canonical origin as the browser does (scheme, host and port, no
 path, no trailing slash); commas or spaces separate several. A bare host
 (`spdex.example`, as the Domains list writes it) is not an origin: `vite
-build` refuses it, and the dev server warns that the built-in service is
-offered nowhere. The values are read in one place (`RPC_BUILD`,
-`apps/web/src/lib/store.ts`); `apps/web/vite.config.ts` layers the committed
+build` refuses it. `apps/web/vite.config.ts` layers the committed
 `.env.defaults` under the environment and `.env.local`, which is how the
 public fallback reaches every build.
 
@@ -337,39 +268,20 @@ minutes, which breaks every open tab and every older build at once: rebuild
 and publish straight away. If the section is missing, rotation isn't enabled
 for the team: use the graceful way and delete the old app.
 
-## A second opinion is someone else's endpoint
-
-Settings → Safety lets a person add a second network service, run by someone
-else, that test-runs every transaction too; the Guard refuses what the two
-disagree about. spDEX suggests no second service, this key included (naming
-the main service again is refused). When this key is the main service, each
-check costs it one more `eth_blockNumber` and `eth_getBlockByNumber`; the
-second service gets those and one `eth_simulateV1`. Whenever money figures are
-read (any ≈ figure, or an amount typed in money), the second service is asked
-for the same rates, to compare.
-
 ## Proving SPX held: `eth_getProof`
 
-**Why the app needs it.** A community keeper makes other people's vault buys
-and is paid for each one; holding 690 SPX is the entry bar. Every 30 days the
-address it is paid at proves, from Ethereum's own state, that it held 690 SPX
-at the end of a recent block (`docs/THREAT-MODEL.md`, "The community window
-and the SPX holder registry"). **Prove my SPX** and **Prove another address**
-(Community keeping, at the foot of Help run the network) build the proof in
-the browser from two reads through the person's own network service:
+The app doesn't prove. A community keeper's paid address has to show, every 30
+days and from Ethereum's own state, that it held 690 SPX at the end of a recent
+block (`docs/KEEPER.md`, "Becoming a community keeper"). With
+`SPDEX_KEEPER_PROVE=1` the keeper builds that proof from two reads through its
+own endpoint:
 
 - `eth_getBlockByNumber("finalized", false)`: the block proven, about 13
-  minutes old; the app rebuilds its header and refuses it unless it hashes to
+  minutes old; the keeper rebuilds its header and refuses it unless it hashes to
   the block's hash;
 - `eth_getProof(SPX, [key], <that block>)`, where `key` is
   `keccak256(abi.encode(holder, 1))`, the holder's slot in SPX's balances
-  (`cast index address <holder> 1` prints it): a proof from the block's state
-  root to SPX's account, and from there to the holder's balance.
-
-Nothing else in the app uses `eth_getProof`, so a service that refuses it
-breaks proving and nothing more. The wallet pays the proof's transaction
-(about 0.00007 ETH at 0.1 gwei: `docs/ARCHITECTURE.md`, "The SPX holder
-registry"). What the two reads cost in CU is *unverified*.
+  (`cast index address <holder> 1` prints it).
 
 **Which services answer it**, asked for the `finalized` block (about 64
 blocks behind the head) on 2026-10-03 with the commands below:
@@ -378,12 +290,9 @@ blocks behind the head) on 2026-10-03 with the commands below:
 |---|---|
 | Alchemy's Node API, the test account's archive key (`SPDEX_FORK_RPC_URL`) | Answers: an account proof of 9 nodes (3,759 bytes) and the storage proof |
 | The public fallback, `ethereum-rpc.publicnode.com` | Refuses: "distance to target block exceeds maximum proof window". It answered for the head block alone |
-| The built-in key | *unverified*: the same Node API as the test account's. Step 5's last check asks it |
 | Your own node | An archive node answers for any block. A full node answers only for blocks whose state it still holds: geth keeps the last 128 (*unverified*), which covers `finalized`; reth answers only as far back as its `--rpc.eth-proof-window` allows, the head alone by default (*unverified*) |
 
-So proving should work on the built-in service as it is, and on the public
-fallback it doesn't: someone using the fallback needs another service for the
-proof, or Paste a proof (below).
+A keeper that proves needs an endpoint that answers. The public fallback doesn't.
 
 **Check one.** With Foundry, expect JSON with `accountProof` and
 `storageProof`:
@@ -397,16 +306,3 @@ cast proof --rpc-url "$U" -B finalized 0xE0f63A424a4439cBE457D80E4f4b51aD25b2c56
 With `curl` alone, use step 5's last check. A service with no Domains list
 needs no `Origin`; the built-in key refuses every request without one (add
 `--rpc-headers "Origin: $O"` to `cast`).
-
-**When the person's service refuses it: Paste a proof.** The panel says so,
-points here, and offers **Paste a proof**: the two requests above, written out
-in full for one block (the `finalized` block as the person's own service
-reports it), to run against any service with any tool, and a box for the
-answers. The page never sends them itself (`AGENTS.md`, rule 4). Before
-anything is sent it checks the pasted header's hash against the one the
-person's own service reports for that block, and the proof against that
-header's state root; it refuses answers that don't match, a block more than
-8,191 back, and a holder that is a contract or holds under 690 SPX now. The proof then goes through the
-Guard, and the registry checks it against the chain again. Run the requests
-soon: a full node soon drops that block's state, and the registry accepts a
-block only while it is among the last 8,191 (about 27 hours).

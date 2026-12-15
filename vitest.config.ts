@@ -10,8 +10,6 @@ export default defineConfig({
           environment: "node",
           include: [
             "packages/*/src/**/*.test.ts",
-            "modules/*/src/**/*.test.ts",
-            "modules/*/test/unit/**/*.test.ts",
             "apps/*/src/**/*.test.ts",
             // The verify gate's own argument parsing: a gate that misreads its
             // arguments reports green on runs that checked nothing.
@@ -28,7 +26,6 @@ export default defineConfig({
           env: loadEnvFiles(),
           include: [
             "packages/*/test/integration/**/*.test.ts",
-            "modules/*/test/integration/**/*.test.ts",
             "apps/*/test/integration/**/*.test.ts",
           ],
           // Fork boot plus real multicalls; the 5s default is not close to enough.
@@ -40,25 +37,10 @@ export default defineConfig({
       },
       {
         test: {
-          name: "conformance",
-          environment: "node",
-          include: ["packages/module-sdk/test/conformance/**/*.test.ts"],
-          testTimeout: 60_000,
-        },
-      },
-      {
-        test: {
-          name: "parity",
-          environment: "node",
-          include: ["packages/host/test/parity/**/*.test.ts"],
-          testTimeout: 60_000,
-        },
-      },
-      {
-        test: {
           name: "redteam",
           environment: "node",
-          include: ["packages/guard/test/redteam/**/*.test.ts"],
+          // The Guard's, and the app's one way out (apps/web/test/redteam).
+          include: ["packages/guard/test/redteam/**/*.test.ts", "apps/*/test/redteam/**/*.test.ts"],
           testTimeout: 120_000,
           fileParallelism: false,
         },

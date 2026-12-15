@@ -76,27 +76,3 @@ export async function readWalletFees(read: ReadRpc): Promise<PreparedFees> {
   return { type: "eip1559", maxFeePerGas: 2n * base + tip, maxPriorityFeePerGas: tip };
 }
 
-/** How many recent blocks "the last few hours" means for the fee level: 1,024, about 3.4 hours. */
-export const FEE_LEVEL_BLOCKS = 1024;
-
-/**
- * The base fee the next block charges, and its median over the last
- * `FEE_LEVEL_BLOCKS` blocks: what "high right now" is measured against
- * (`highFeeNote`, lib/summary.ts). Null when the endpoint can't say, so a
- * comparison nobody can make is never shown.
- */
-export async function readFeeLevel(read: ReadRpc): Promise<{ base: bigint; usual: bigint } | null> {
-  try {
-    const history = (await read("eth_feeHistory", [`0x${FEE_LEVEL_BLOCKS.toString(16)}`, "latest", []])) as {
-      baseFeePerGas?: unknown;
-    } | null;
-    const fees = Array.isArray(history?.baseFeePerGas) ? history.baseFeePerGas.map((fee) => quantity(fee, "a base fee")) : [];
-    // One more than the blocks asked for: the last is the next block's.
-    if (fees.length < 2) return null;
-    const base = fees[fees.length - 1]!;
-    const past = fees.slice(0, -1).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    return { base, usual: past[Math.floor(past.length / 2)]! };
-  } catch {
-    return null;
-  }
-}

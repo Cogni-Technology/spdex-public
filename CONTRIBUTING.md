@@ -29,8 +29,8 @@ keep the fork deterministic: never move the pinned block to make a test pass.
 
 **Some rules aren't negotiable** (`AGENTS.md`, "Architectural rules that are
 not negotiable"): no telemetry, analytics or error reporting; no backend;
-every transaction goes through the Guard, with no bypass; modules never touch
-the signer, the network, storage or the DOM; no contract anyone controls. A
+every transaction goes through the Guard, with no bypass; no contract anyone
+controls. A
 change that needs one of these to bend needs a different design.
 
 **Deployed contracts never change.** `packages/vault/releases/v1`, the
@@ -39,16 +39,16 @@ frozen the same way before anything under `packages/vault/contracts` changes:
 a change there is a new contract release at new addresses (`AGENTS.md`, rule
 6).
 
-**Modules** are how new venues, tip lists, trackers and schedulers arrive:
-`docs/WRITING-MODULES.md`, and the conformance kit in `packages/module-sdk`.
+**One thing, done well.** spDEX is an auto-buy app (`docs/SPEC-VAULT-ONLY.md`).
+Until people use that, a new feature needs a very good reason; making the
+auto-buy clearer, safer or more reliable doesn't.
 
-**Copy is part of the product.** Short, plain sentences; say "buy" or "swap",
-never "trade"; a figure spDEX doesn't know is "unknown", never 0. Community
+**Copy is part of the product.** Short, plain sentences; say "buy", never
+"trade"; a figure spDEX doesn't know is "unknown", never 0. Community
 keeping is paid work: "Community keepers make other people's buys and are
 paid for each one; holding 690 SPX is the entry bar." Never an APR, APY,
 yield or projected earnings; only what was earned, after the fact.
 
 ## Licence
 
-Contributions come in under the licence of the code they change:
-AGPL-3.0-or-later for the repository, MIT for `packages/module-sdk`.
+Contributions come in under the repository's licence, AGPL-3.0-or-later.

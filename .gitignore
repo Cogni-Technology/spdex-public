@@ -6,6 +6,8 @@ coverage/
 playwright-report/
 test-results/
 *.tsbuildinfo
+# The review overlay's notes (apps/web/dev/review/README.md).
+.review/
 .env
 .env.local
 .env.*.local

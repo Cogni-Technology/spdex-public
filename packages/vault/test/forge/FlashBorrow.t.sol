@@ -99,7 +99,7 @@ contract FlashKeeper {
 contract FlashBorrowTest is ForkTest {
     VmFlash internal constant vmx = VmFlash(address(uint160(uint256(keccak256("hevm cheat code")))));
 
-    /// Uniswap v4's singleton, `docs/UNISWAP-V4.md`: every v4 pool's tokens in one contract.
+    /// Uniswap v4's singleton, `docs/THREAT-MODEL.md`: every v4 pool's tokens in one contract.
     address internal constant POOL_MANAGER = 0x000000000004444c5dc75cB358380D2e3dE08A90;
     /// Vaults in the batch.
     uint256 internal constant BATCH = 5;

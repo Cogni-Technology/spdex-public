@@ -3,11 +3,10 @@
 ## Reporting a vulnerability
 
 Open a GitHub security advisory on this repository. Do not open a public issue
-for anything that lets a module reach a signer, escape the sandbox, or pass
-the Guard with a plan that does not match its intent. The same goes for
-anything that moves a vault's money, or buys with it, other than as its terms
-allow, for anything that gets the SPX holder registry to accept a proof that
-isn't true, and for anything that gets a keeper to sign what it should refuse.
+for anything that gets a transaction past the Guard that isn't what the person
+asked for, that moves a vault's money, or buys with it, other than as its terms
+allow, that gets the SPX holder registry to accept a proof that isn't true, or
+that gets a keeper to sign what it should refuse.
 
 There is no admin key, no treasury and no upgrade path. For the app, the
 realistic impact of a finding is on people running it, and the fastest useful
@@ -30,8 +29,7 @@ at the new addresses.
 
 A finding in the registry alone can cost community-window fees, paid to the
 wrong address or waiting out their windows, never a vault's funds. The
-response is fixed in advance: the app keeps creating vaults, shows a notice
-on every vault that asks that registry, and the fix ships as a new contract
+response is fixed in advance: the app keeps creating vaults, and the fix ships as a new contract
 release (`docs/THREAT-MODEL.md`, "The community window and the SPX holder
 registry"; `docs/DESIGN.md`, decision 31).
 
@@ -65,77 +63,30 @@ In scope, most important first:
 
 The contracts' review before release was self-review, the strict gate
 (`pnpm verify --strict`) and fuzzing; an outside review or audit is welcome,
-not required. That is why the app labels every vault "Unaudited", and why the
-0.5 ETH cap stays.
+not required. That is why the app says "unaudited" on the form, in the disclaimer
+and in the footer, and why the 0.5 ETH cap stays.
 
 Credited so far: none.
 
 ## What counts as a vulnerability
 
-The security model is not "we vet module authors". It is that nothing reaches
-your signer until the host proves the outcome matches your intent. So a
-vulnerability is anything that **breaks that proof**:
+Nothing the app asks a wallet to send gets there until the Guard has checked that
+it does what the person asked. So a vulnerability is anything that **breaks that
+check**:
 
-- A `TxPlan` that reaches the signer without a Guard verdict.
-- A plan the Guard marks `verified` whose simulated effects do not match its
-  intent: wrong recipient, more spent than agreed, an undeclared approval, a
-  second token leaving the wallet.
-- A swap or scheduled buy the Guard does not refuse that leaves an allowance
-  inside Permit2 (Permit2's own `approve`, or `permit` from a signature): its
-  spender could take the token through Permit2 later, with no signature, once
-  Permit2 holds the ERC-20 permission a batched tip asks for. A call to
-  Permit2, or an approval naming it, in any swap plan is refused statically
-  (`PERMIT2_TARGET`), and an allowance inside Permit2 in any simulation is
-  refused (`UNEXPECTED_APPROVAL`); a way past either is a finding.
-- Any way for a module in the QuickJS sandbox to reach the signer, the network,
-  storage, or the DOM, or for the app to run natively (where all four are
-  within reach) a module it was not built with.
-- A difference in behaviour between the native and QuickJS runtimes for a
-  module that keeps the rules in `docs/WRITING-MODULES.md`. (Natively a module
-  can still reach the page's clock, randomness and globals; one that does is
-  broken, and fails in the sandbox and in the conformance kit. That difference
-  is stated, not a vulnerability.)
-- A path that treats `unverified` as `verified`, or that silently downgrades
-  private sending to a public broadcast.
+- A transaction that reaches the wallet without a Guard verdict, or that is none
+  of the four the app makes: create, fund, close, Buy now.
+- Any other signature the app asks for: a message, typed data, an approval.
+- A transaction the Guard marks `verified` whose simulated effects do not match
+  its intent: wrong recipient, more spent than agreed, an undeclared approval.
+- A path that treats `unverified` as `verified`, or that signs one that sends
+  ether without a simulation.
+- One transaction read, checked and handed to the wallet over two different
+  services.
+- Any request before the disclaimer is accepted, or to anyone but the two
+  services the build names and what the person opened by name.
+- A reload while a vault is being created leading the app to make a second one.
 - A release build that is not reproducible from its source.
-
-Tips to two or more people are paid through Uniswap's Permit2, which adds a
-signature and a standing permission to what spDEX asks a wallet for. A
-signature request moves money as surely as a transaction does, so these count
-as well:
-
-- A tip signature (`eth_signTypedData_v4`) requested without a Guard verdict,
-  or a verdict of `verified` for typed data that is not byte for byte what
-  `permit2BatchTypedDataJson` builds from the tips: another spender, token,
-  amount, order, chain or verifying contract, an extra entry, or a deadline
-  more than 30 minutes out.
-- A batched tip the Guard marks `verified` that pays anyone but the intent's
-  recipients, pays them other amounts, draws from another owner, or grants an
-  approval. (A token logging Permit2's allowance going down as Permit2 spends
-  it, at or below what it was before, is the one approval a batch may show;
-  SPX logs one on every such spend.)
-- A Permit2 permission asked for other than exactly `approve(PERMIT2, max)` on
-  the token a tip sends, or `approve(PERMIT2, 0)` to revoke it; one asked for
-  outside a tip to two or more people; a grant sent without a simulation; or
-  anything resting on Permit2 (a signature, a grant, a batch) while the code at
-  its address is not the Permit2 spDEX pins (`PERMIT2_CODE_HASH`), or could not
-  be read.
-
-Auto-buy adds a standing order, so these count as well:
-
-- A scheduled buy signed outside its plan: another pair, chain, signer or
-  recipient; more than one buy's amount, summed across legs; past the plan's
-  budget or its last buy; twice in one window, or in a window other than the one
-  open now; below the five-minute interval floor; or while the plan is paused.
-- A scheduled buy signed without a `verified` verdict.
-- A plan that opens a wallet prompt nobody clicked for.
-- A way for an unreadable or swapped record of what a plan has spent to count
-  as zero, or for a lost one to let the plan buy again without its owner
-  starting it: anything that lets a plan start its budget again on its own.
-- A plan that arrives from outside this browser, by link or pasted file, and
-  is not paused; or a config saved in an older format whose autopilot plan
-  arrives anything but paused.
-- Anything in the app that creates, funds or signs with a key of its own.
 
 Vaults add contracts that hold money on chain, so these count too, and they
 matter most, because a deployed vault cannot be fixed:
@@ -181,8 +132,8 @@ matter most, because a deployed vault cannot be fixed:
   reporting as `earned` anything but the rise in `rewardTo`'s WETH during the
   call, giving an attempt more or less than the `gasPerVault` its caller
   named, or ever moving WETH. (It calls whatever its caller lists by design;
-  that the keeper, or the Guard for a batch the app sends, lets something that
-  isn't a listed factory's vault into a batch is a finding against them.)
+  that the keeper lets something that isn't a listed factory's vault into a batch
+  is a finding against it.)
 - The keeper signing anything `assertKeeperMaySign` should refuse (anything
   but `executeBatch` to a listed batcher paying the configured `rewardTo`, a
   listed batcher's deployment, a 0-value cancel to itself, a WETH unwrap when
@@ -194,13 +145,8 @@ matter most, because a deployed vault cannot be fixed:
 - A vault transaction the Guard marks `verified` whose simulated effects do not
   match its intent: another factory, owner, market or terms; funding someone
   else's vault or more than it needs; a close that pays anyone else; a
-  **Trigger now** that pays its fee to anyone but the vault's owner; a batch
-  that pays anyone but the connected account; or a creation or funding that
-  sends ether without a simulation.
-- A proof of SPX held that the Guard lets be signed, `verified` or
-  `unverified`, while it goes anywhere but the release's registry, carries
-  ether, carries other calldata than the proof, or names a block whose hash
-  is not its header's.
+  **Buy now** that pays its fee to anyone but the vault's owner; or a creation or
+  funding that sends ether without a simulation.
 - A vault creation the app composes with a buy fee above the 0.69% ceiling
   that the Guard does not refuse, or a vault the factory creates that pays
   more than 0.69% of a buy.
@@ -208,37 +154,20 @@ matter most, because a deployed vault cannot be fixed:
   that a build from source does not reproduce; a frozen source no longer
   building to the addresses deployed from it; or a released entry in
   `packages/vault/deployments.json` changed or removed.
-- "Vaults on chain not in your plans" listing a vault as the connected
-  wallet's when it is not, or offering to close, or add back as a plan, a
-  vault the factory did not make.
+- The app listing a vault as the connected wallet's when it is not, or one no
+  listed factory made.
 
 Things that are **not** vulnerabilities, because they are stated limits rather
 than failures (`docs/THREAT-MODEL.md` has the reasoning):
 
 - A malicious token contract that moves balances without logging them.
 - An RPC endpoint that lies about simulation results.
-- Price risk on a swap the Guard correctly verified, including a scheduled buy
-  made at a poor price.
-- Partial execution of a multi-leg route, which the app warns about.
-- A Permit2 signature, or a Permit2 approval, asked for by another site or by
-  a tampered copy of spDEX, for a token you gave Permit2 the standing
-  permission on. Given, it moves what it allows with no further transaction
-  from you; spDEX can check only the requests it makes itself. Settings →
-  Tips → **Revoke** ends the permission but does not erase allowances held
-  inside Permit2 (`docs/THREAT-MODEL.md`, "Batched tips: a signature, and a
-  standing permission").
-- A flaw in Permit2 itself. It is Uniswap's contract, not spDEX's; report it to
-  Uniswap. spDEX's part is checking that the code at its address is the code
-  it pinned, and a way past that check would be a finding here.
-- Auto-buys not made while no spDEX tab was open, or while the browser had
-  paused it.
-- An endpoint delaying or holding auto-buys by reporting high fees, refusing to
-  simulate, or pricing a pair the oracle warns about.
+- Price risk on a buy made within its terms, at a poor price included.
 - Code already running on spDEX's page, a malicious extension for instance.
   A way for an attacker to get code running there (an XSS in spDEX, say) *is*
   a vulnerability; what such code can then do is not a second one.
-- The same plan started in two browsers spending twice, or started again in
-  this one after its record was lost. Each start writes a record from zero.
+- The same auto-buy started in two browsers making two vaults. Each is its own
+  transaction, confirmed in the wallet.
 - Vault buys nobody triggered. No keeper is promised, and a buy's fee, never
   above 0.69%, may not cover its network cost unless a keeper batches it at a
   cheap block.
@@ -256,7 +185,7 @@ than failures (`docs/THREAT-MODEL.md` has the reasoning):
 - Community keepers racing, or outbidding one another, for the same buys.
 - A `Proven` event saying, for good, that an address held 690 SPX, and a
   keeper's buys linking its `rewardTo` to the key that sends them. Both are
-  public by design, and the app says so before a wallet's first proof.
+  public by design (`docs/KEEPER.md`, "Becoming a community keeper").
 - SPX held in a contract (a Safe, a smart account) not making that contract
   eligible. Only accounts can be: a contract can hand what it is paid to
   whoever asks.
@@ -269,8 +198,6 @@ than failures (`docs/THREAT-MODEL.md` has the reasoning):
   vault topped up), being open to anyone at once.
 - WETH sent to the batcher, or a fee a direct caller names it to receive,
   staying there. It has no way to send WETH, and a batch never pays it.
-- A proof sent from the app on one service's word ("Checked on one service").
-  A proof moves no money, and a false one only reverts.
 - A public batch copied from the mempool, raced, or sandwiched within each
   vault's allowance, and a keeper losing gas to it. Private orderflow is the
   remedy, and the keeper warns without it.
@@ -286,26 +213,14 @@ than failures (`docs/THREAT-MODEL.md` has the reasoning):
   it again succeeds.
 - A vault holding more than 0.5 ETH because someone sent it WETH. The cap
   limits what the owner can put in; `close` returns the rest too.
-- A vault plan deleted from spDEX, one card at a time, while its vault still
-  holds money. The card warns first, and the vault stays on chain, closable by
-  its owner. spDEX lists it again under "Vaults on chain not in your plans"
-  while the owner's wallet is connected, as far back as the network service
-  lets it search. A reset, an imported file or a shared link can't drop or
-  repoint a vault plan whose vault may still hold money or buy: spDEX keeps it
-  and says so.
-- The search for your vaults falling short: an endpoint that caps log ranges
-  or refuses log queries, or one that hides a vault. The factory's own count
-  says how many exist, and spDEX says how many of them it can't show rather
-  than showing fewer as all of them. A vault in your plans counts as shown.
-  (A search that says every vault is shown while one is missing, with an
-  honest endpoint, would be a finding: the count and the logs are read at one
-  block so that it can't.)
+- The app missing a vault, or past buys, because its service hides or refuses
+  them. One service's word is all the app has; `docs/WALKAWAY.md` finds and closes
+  a vault without it. (Missing one with an honest service would be a finding.)
 
 ## Before you report, try to prove it
 
-The threat model's claims are tests: the Guard's in `redteam`; the host's own
-(plans arriving paused, a buy waiting for a click) and the keeper's (what it
-will sign, what its logs may contain) in `unit`; and the contracts' in
+The threat model's claims are tests: the Guard's in `redteam`; the keeper's (what
+it will sign, what its logs may contain) in `unit`; and the contracts' in
 `contracts`. If you think you have found a hole, the fastest way to show it is
 a failing one:
 
@@ -313,14 +228,10 @@ a failing one:
 pnpm verify --strict
 ```
 
-`packages/guard/test/redteam` holds what deliberately malicious modules,
-schedules and vault transactions would put in front of the Guard, which must
-refuse every one. Tips are there too: `tips.test.ts` for one transfer each,
-and `tips-permit2.test.ts` for the batch, the signature it rests on, and the
-standing permission. `attacks.test.ts` and `schedule.test.ts` hold the swaps
-and scheduled buys that try to leave an allowance inside Permit2. A new case
-that survives the Guard is a complete bug report on its own, and the most
-useful form one can take.
+`packages/guard/test/redteam` holds what a lying service or a bug in the app would
+put in front of the Guard, which must refuse every one; `apps/web/test/redteam`
+holds the app to one way of sending. A new case that survives the Guard is a
+complete bug report on its own, and the most useful form one can take.
 
 For the keeper, a failing unit test beside `packages/vault/src/keeper-send.ts`
 (what it signs) or `keeper-log.ts` (what it writes) is the equivalent.
@@ -360,14 +271,12 @@ See `docs/IPFS-RELEASE.md`.
 
 ## Scope
 
-Ethereum mainnet, the modules in `modules/`, and the packages in this
-repository: the vault contracts in `packages/vault/contracts` (the batcher and
+Ethereum mainnet, the app in `apps/web`, and the packages in this repository: the
+vault contracts in `packages/vault/contracts` (the batcher and
 the SPX holder registry included), the keeper and its report, and the Docker
 image in `docker/keeper`. So is the proof verifier vendored in
 `packages/vault/contracts/vendor/optimism`, as the registry uses it. A flaw in
 that library itself is Optimism's as well, whose portal proves every
 withdrawal from its chain with it: report it to them too. A vault made by hand
 outside the factory is not in scope, because nothing vouches for its terms and
-neither the app, the keeper nor the batcher trusts one. A third-party module
-is not in scope as *itself* (the whole point is that it does not need to be
-trusted), but a way for one to defeat the Guard very much is.
+neither the app, the keeper nor the batcher trusts one.

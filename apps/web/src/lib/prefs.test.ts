@@ -9,17 +9,8 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_PAIR,
   createPrefStore,
-  isUsablePair,
-  loadPair,
-  pairAfterPick,
-  loadView,
-  PAIR_KEY,
   readPref,
-  savePair,
-  saveView,
-  VIEW_KEY,
   writePref,
   type Pref,
   type PrefStorage,
@@ -44,77 +35,6 @@ const throwing: PrefStorage = {
     throw new Error("QuotaExceededError");
   },
 };
-
-describe("view", () => {
-  it("is Simple unless Expert was saved", () => {
-    expect(loadView(memory())).toBe("recommended");
-    expect(loadView(memory({ [VIEW_KEY]: "expert" }))).toBe("expert");
-    expect(loadView(memory({ [VIEW_KEY]: "EXPERT" }))).toBe("recommended");
-    expect(loadView(null)).toBe("recommended");
-    expect(loadView(throwing)).toBe("recommended");
-  });
-
-  it("round-trips, and a failing store is not an error", () => {
-    const storage = memory();
-    saveView("expert", storage);
-    expect(loadView(storage)).toBe("expert");
-    expect(() => saveView("expert", throwing)).not.toThrow();
-  });
-});
-
-describe("pair", () => {
-  it("starts newcomers on ETH → SPX", () => {
-    expect(DEFAULT_PAIR).toEqual({ in: "ETH", out: "SPX" });
-    expect(loadPair(memory())).toEqual({ in: "ETH", out: "SPX" });
-    expect(loadPair(null)).toEqual({ in: "ETH", out: "SPX" });
-    expect(loadPair(throwing)).toEqual({ in: "ETH", out: "SPX" });
-  });
-
-  it("reads the fixture's WETH → SPX pin", () => {
-    expect(loadPair(memory({ [PAIR_KEY]: '{"in":"WETH","out":"SPX"}' }))).toEqual({ in: "WETH", out: "SPX" });
-  });
-
-  it("falls back on anything it did not write", () => {
-    for (const raw of [
-      "not json",
-      "null",
-      "[]",
-      '"ETH"',
-      '{"in":"ETH"}',
-      '{"in":1,"out":2}',
-      '{"in":"DOGE","out":"SPX"}',
-      '{"in":"SPX","out":"SPX"}',
-      '{"in":"ETH","out":"WETH"}',
-      '{"in":"WETH","out":"ETH"}',
-    ]) {
-      expect(loadPair(memory({ [PAIR_KEY]: raw })), raw).toEqual(DEFAULT_PAIR);
-    }
-  });
-
-  it("saves only a usable pair", () => {
-    const storage = memory();
-    savePair({ in: "USDC", out: "SPX" }, storage);
-    expect(storage.data.get(PAIR_KEY)).toBe('{"in":"USDC","out":"SPX"}');
-    savePair({ in: "SPX", out: "SPX" }, storage);
-    expect(storage.data.get(PAIR_KEY)).toBe('{"in":"USDC","out":"SPX"}');
-    expect(() => savePair({ in: "ETH", out: "SPX" }, throwing)).not.toThrow();
-  });
-
-  it("swaps the two sides when a pick names the token already on the other one", () => {
-    const pair = { in: "ETH", out: "SPX" };
-    expect(pairAfterPick(pair, "in", "SPX")).toEqual({ in: "SPX", out: "ETH" });
-    expect(pairAfterPick(pair, "out", "ETH")).toEqual({ in: "SPX", out: "ETH" });
-    expect(pairAfterPick(pair, "in", "USDC")).toEqual({ in: "USDC", out: "SPX" });
-    expect(pairAfterPick(pair, "out", "USDC")).toEqual({ in: "ETH", out: "USDC" });
-    expect(pairAfterPick(pair, "in", "ETH")).toEqual(pair);
-  });
-
-  it("knows a wrap is not a pair", () => {
-    expect(isUsablePair({ in: "ETH", out: "SPX" })).toBe(true);
-    expect(isUsablePair({ in: "ETH", out: "WETH" })).toBe(false);
-    expect(isUsablePair({ in: "ETH", out: "ETH" })).toBe(false);
-  });
-});
 
 describe("a preference store", () => {
   const COUNT: Pref<number> = {

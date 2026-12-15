@@ -1,6 +1,5 @@
 /**
- * Red team: the four transactions around an auto-buy vault, and the proof of
- * SPX held.
+ * Red team: the four transactions around an auto-buy vault.
  *
  * A vault holds a plan's budget and makes each buy itself, so what the user's
  * wallet signs is only what the host composes around it: creating the vault
@@ -10,19 +9,14 @@
  * effects in simulation are the vault's: the money arrives where it should,
  * and nothing else moves. Vaults are created on v2's factory only, with a
  * community window inside the factory's bounds; v1's are still funded, closed
- * and triggered as v1 takes it. Trigger now on a v2 vault is the owner's own,
+ * and triggered as v1 takes it. Buy now on a v2 vault is the owner's own,
  * and pays its fee back to the owner.
  *
- * A proof that an address held SPX is the sixth transaction: sent to the
- * registry with no ether, exactly the proof stated, of a block whose hash the
- * person's own service vouches for — a proof built against another block is
- * refused even when every part of it agrees with the rest.
- *
  * The host builds them all itself, and reads the vault's owner, nonce, terms,
- * release and balance, and the proof, over the network. That buys it nothing
+ * release and balance over the network. That buys it nothing
  * here. Each case starts from an honest transaction and its honest simulated
- * logs — the shapes a real simulation on the mainnet fork produced, and a
- * proof recorded from mainnet — and changes one thing, so the diff from
+ * logs — the shapes a real simulation on the mainnet fork produced — and changes
+ * one thing, so the diff from
  * honest *is* the attack.
  *
  * If any of these goes green-to-red, do not ship.
@@ -47,65 +41,39 @@ import {
   NoSimulationProvider,
   ScriptedSimulationProvider,
 } from "@spdex/testing";
-import type { Address, DcaPlan, DcaProgress, GuardViolationCode, Hex, SwapIntent } from "@spdex/core";
-import type { SimLog, SimulationOutcome } from "@spdex/chain";
+import type { Address, DcaPlan, GuardViolationCode, Hex } from "@spdex/core";
+import type { SimLog } from "@spdex/chain";
 import {
   MAINNET_DEPLOYMENT,
   MAINNET_FACTORY,
-  MAINNET_REGISTRY,
-  MIN_SPX,
   V1_MAINNET_FACTORY,
   VAULT_EVENT_TOPICS,
   buyFee,
-  decodeRegistryEvent,
   decodeVaultEvent,
   encodeClose,
   encodeCreateVault,
   encodeExecute,
   encodeExecuteV1,
   encodeFund,
-  encodeProve,
   feeCeiling,
   fundingRoom,
   predictVault,
-  registryAddress,
   termsOfPlan,
   vaultBudget,
   type VaultPlan,
   type VaultTerms,
 } from "@spdex/vault";
 import {
-  MAX_PROOF_NODES,
   VaultGuard,
   findVaultNonce,
-  readBlockHash,
   runVaultChecks,
   vaultTermsMismatches,
   type VaultClaim,
   type VaultGuardOptions,
-  type VaultProveTxPlan,
   type VaultTxPlan,
 } from "../../src/vault.js";
-import { runScheduleChecks } from "../../src/schedule.js";
-import {
-  EARLIER,
-  FORGED,
-  FORGED_HASH,
-  FORGED_HEADER,
-  HOLDER,
-  PROOF,
-  PROVEN_TOPIC,
-  REGISTRY,
-  honestProofLogs,
-  notNewerData,
-  proveIntent,
-  provePlan,
-  provenLog,
-  serviceBlockHash,
-} from "./fixtures/proof.js";
 
-/** The person's own service answers for the proofs' blocks (fixtures/proof.ts); nothing else here asks it. */
-const OPTIONS: VaultGuardOptions = { chainId: 1, requireSimulation: false, blockHash: serviceBlockHash };
+const OPTIONS: VaultGuardOptions = { chainId: 1, requireSimulation: false };
 const FACTORY = MAINNET_FACTORY;
 const PAIR = MAINNET_DEPLOYMENT.markets[0].pair;
 
@@ -143,7 +111,6 @@ const V1_VAULT = predictVault({ factory: V1_MAINNET_FACTORY, owner: USER, nonce:
 function plan(overrides: Partial<DcaPlan> = {}): DcaPlan {
   return {
     id: "dca-vault",
-    paused: true,
     chainId: 1,
     sell: NATIVE,
     buy: SPX,
@@ -151,7 +118,6 @@ function plan(overrides: Partial<DcaPlan> = {}): DcaPlan {
     intervalSeconds: 3_600,
     maxBuys: 3,
     startAt: Number(NOW),
-    signer: "vault",
     ...overrides,
   };
 }
@@ -301,7 +267,7 @@ const closeLogs = (vault: Address = VAULT, left = LEFT): SimLog[] => [
 const OUT = 4_877_097_969n;
 const FLOOR = 4_800_000_000n;
 
-/** Trigger now on the user's v2 vault: `execute(owner)`, the fee back to the owner, who sends it. */
+/** Buy now on the user's v2 vault: `execute(owner)`, the fee back to the owner, who sends it. */
 function triggerPlan(): VaultTxPlan {
   return {
     version: 1,
@@ -353,7 +319,7 @@ const guardWith = (logs: SimLog[], options: Partial<typeof OPTIONS> = {}) =>
 
 const codes = (v: { violations: { code: GuardViolationCode }[] }) => v.violations.map((x) => x.code);
 const codeSet = (v: { violations: { code: GuardViolationCode }[] }) => new Set(codes(v));
-const staticCodes = (p: VaultTxPlan | VaultProveTxPlan) => runVaultChecks(p, 1).map((v) => v.code);
+const staticCodes = (p: VaultTxPlan) => runVaultChecks(p, 1).map((v) => v.code);
 
 // ─── Honest ───────────────────────────────────────────────────────────────────
 
@@ -446,7 +412,7 @@ describe("honest vault transactions", () => {
   });
 
   it("triggers a due buy of the owner's own vault, its fee back to the owner, inside the community window or after it", async () => {
-    // Trigger now names the owner: the one `rewardTo` the window never refuses.
+    // Buy now names the owner: the one `rewardTo` the window never refuses.
     const verdict = await guardWith(triggerLogs()).check(triggerPlan());
     expect(verdict.violations).toEqual([]);
     expect(verdict.level).toBe("verified");
@@ -470,8 +436,8 @@ describe("honest vault transactions", () => {
     expect((await guardWith(v1TriggerLogs(COLD_WALLET, theirs, USER)).check(p)).level).toBe("verified");
   });
 
-  it("passes the static layer with nothing to say, for all four, of both releases, and a proof", () => {
-    for (const p of [createPlan(), fundPlan(), closePlan(), triggerPlan(), v1FundPlan(), v1ClosePlan(), v1TriggerPlan(), provePlan()]) {
+  it("passes the static layer with nothing to say, for all four, of both releases", () => {
+    for (const p of [createPlan(), fundPlan(), closePlan(), triggerPlan(), v1FundPlan(), v1ClosePlan(), v1TriggerPlan()]) {
       expect(runVaultChecks(p, 1)).toEqual([]);
     }
   });
@@ -526,12 +492,6 @@ describe("Red team — a creation that is not the plan's vault", () => {
     // The config would point at one and the money would sit in two.
     const p = createPlan();
     p.intent.plan = plan({ vault: VAULT });
-    expect(codes(await guardWith(createLogs()).check(p))).toEqual(["VAULT_MALFORMED"]);
-  });
-
-  it("refuses a vault for a plan that does not sign with one", async () => {
-    const p = createPlan();
-    p.intent.plan = plan({ signer: "wallet" });
     expect(codes(await guardWith(createLogs()).check(p))).toEqual(["VAULT_MALFORMED"]);
   });
 
@@ -693,9 +653,11 @@ describe("Red team — a creation that is not the plan's vault", () => {
   });
 
   it("refuses an intent that is none of the four", async () => {
-    const p = createPlan();
-    (p.intent as { action: string }).action = "rescue";
-    expect(codes(await guardWith(createLogs()).check(p))).toEqual(["VAULT_MALFORMED"]);
+    for (const action of ["rescue", "batch", "prove", "swap"]) {
+      const p = createPlan();
+      (p.intent as { action: string }).action = action;
+      expect(codes(await guardWith(createLogs()).check(p))).toEqual(["VAULT_MALFORMED"]);
+    }
   });
 
   it("refuses an intent with no account, no plan or no usable nonce, rather than throwing", async () => {
@@ -1136,13 +1098,13 @@ describe("Red team — a triggered buy", () => {
 });
 
 /**
- * Trigger now on a v2 vault is `execute(owner)`: the one `rewardTo` its
+ * Buy now on a v2 vault is `execute(owner)`: the one `rewardTo` its
  * community window never refuses, and one that pays the fee back to the
  * owner. Naming anyone else is a fee the owner didn't mean to pay, and sending
  * it from anyone else is a network fee spent on someone else's fee.
  */
-describe("Red team — Trigger now on a v2 vault", () => {
-  it("refuses a Trigger now whose rewardTo isn't the vault's owner, before simulating anything", async () => {
+describe("Red team — Buy now on a v2 vault", () => {
+  it("refuses a Buy now whose rewardTo isn't the vault's owner, before simulating anything", async () => {
     const provider = ScriptedSimulationProvider.succeedingWith(triggerLogs(USER, VAULT, USER, REWARD, ATTACKER));
     const p = triggerPlan();
     p.intent = { ...p.intent, rewardTo: ATTACKER } as VaultTxPlan["intent"];
@@ -1158,9 +1120,9 @@ describe("Red team — Trigger now on a v2 vault", () => {
     expect(staticCodes(p)).toEqual(["VAULT_MALFORMED"]);
   });
 
-  it("refuses a Trigger now from anyone but the owner", async () => {
+  it("refuses a Buy now from anyone but the owner", async () => {
     // Paid back to the owner and sent by someone else: their network fee,
-    // the owner's fee. Help run is how anyone else makes a v2 vault's buy.
+    // the owner's fee.
     const p = triggerPlan();
     p.intent = { ...p.intent, account: COLD_WALLET } as VaultTxPlan["intent"];
     const verdict = await guardWith(triggerLogs(USER, VAULT, COLD_WALLET)).check(p);
@@ -1168,7 +1130,7 @@ describe("Red team — Trigger now on a v2 vault", () => {
     expect(verdict.violations[0]).toMatchObject({ detail: { owner: USER, account: COLD_WALLET } });
   });
 
-  it("refuses a Trigger now naming nobody, or something that isn't an address, rather than throwing", () => {
+  it("refuses a Buy now naming nobody, or something that isn't an address, rather than throwing", () => {
     for (const rewardTo of [undefined, `0x${"0".repeat(40)}`, "0x1234"]) {
       const p = triggerPlan();
       p.intent = { ...p.intent, rewardTo } as unknown as VaultTxPlan["intent"];
@@ -1253,274 +1215,6 @@ describe("Red team — a claim that lies about its release", () => {
   });
 });
 
-// ─── A proof of SPX held ──────────────────────────────────────────────────────
-
-const proveGuard = (logs: SimLog[] = honestProofLogs(), options: Partial<VaultGuardOptions> = {}) =>
-  new VaultGuard(ScriptedSimulationProvider.succeedingWith(logs), { ...OPTIONS, ...options });
-
-describe("an honest proof of SPX held", () => {
-  it("is a real proof, and its record is laid out as the registry logs it", () => {
-    // Pins the fixtures, not the Guard: the header hashes to the block's
-    // real hash (recorded from mainnet), and the log decodes with the vault
-    // package's own ABI.
-    expect(PROOF.blockNumber).toBe(26_000_000n);
-    expect(PROOF.balance).toBeGreaterThanOrEqual(MIN_SPX);
-    expect(REGISTRY).toBe(registryAddress());
-    expect(REGISTRY).toBe(MAINNET_DEPLOYMENT.registry);
-    expect(new VaultGuard(new NoSimulationProvider(), OPTIONS).registry).toBe(MAINNET_REGISTRY);
-    expect(decodeRegistryEvent(provenLog())).toEqual({
-      name: "Proven",
-      emitter: REGISTRY,
-      holder: HOLDER,
-      blockNumber: PROOF.blockNumber,
-      balance: PROOF.balance,
-      validUntil: PROOF.validUntil,
-    });
-    expect(provenLog().topics[0]).toBe(PROVEN_TOPIC);
-  });
-
-  it("passes the static layer with nothing to say", () => {
-    expect(runVaultChecks(provePlan(), 1)).toEqual([]);
-  });
-
-  it("is verified, proving another address from the connected wallet", async () => {
-    const provider = ScriptedSimulationProvider.succeedingWith(honestProofLogs());
-    const verdict = await new VaultGuard(provider, OPTIONS).check(provePlan());
-    expect(verdict.violations).toEqual([]);
-    expect(verdict.level).toBe("verified");
-    expect(provider.lastRequest).toMatchObject({ account: USER, calls: [{ to: REGISTRY, value: 0n }] });
-  });
-
-  it("is verified, proving the connected wallet itself", async () => {
-    const verdict = await proveGuard().check(provePlan({ account: HOLDER }));
-    expect(verdict.violations).toEqual([]);
-    expect(verdict.level).toBe("verified");
-  });
-
-  it("asks the person's own service for the block's hash, by number", async () => {
-    const asked: bigint[] = [];
-    const verdict = await proveGuard(honestProofLogs(), {
-      blockHash: async (n) => {
-        asked.push(n);
-        return serviceBlockHash(n);
-      },
-    }).check(provePlan());
-    expect(verdict.level).toBe("verified");
-    expect(asked).toEqual([PROOF.blockNumber]);
-  });
-
-  it("reads a block's hash as the service answers it, and nothing for another block or a non-answer", async () => {
-    const answer = (block: unknown) => async (method: string, params: unknown[]) => {
-      expect([method, params]).toEqual(["eth_getBlockByNumber", ["0x18cba80", false]]);
-      return block;
-    };
-    expect(await readBlockHash(answer({ number: "0x18cba80", hash: PROOF.blockHash.toUpperCase().replace("0X", "0x") }), 26_000_000n)).toBe(PROOF.blockHash);
-    expect(await readBlockHash(answer({ number: "0x18cba7f", hash: PROOF.blockHash }), 26_000_000n)).toBeNull();
-    expect(await readBlockHash(answer(null), 26_000_000n)).toBeNull();
-    expect(await readBlockHash(answer({ number: "0x18cba80", hash: "0x1234" }), 26_000_000n)).toBeNull();
-  });
-});
-
-describe("Red team — a proof sent anywhere but the registry, or with ether", () => {
-  it("refuses a proof sent to another address, before simulating anything", async () => {
-    for (const to of [ATTACKER, FACTORY, VAULT, V1_MAINNET_FACTORY]) {
-      const provider = ScriptedSimulationProvider.succeedingWith(honestProofLogs());
-      const p = provePlan();
-      p.calls[0]!.to = to;
-      const verdict = await new VaultGuard(provider, OPTIONS).check(p);
-      expect(codes(verdict), to).toEqual(["VAULT_MALFORMED"]);
-      expect(verdict.violations[0]).toMatchObject({ detail: { expected: REGISTRY, actual: to.toLowerCase() } });
-      expect(provider.lastRequest).toBeNull();
-    }
-  });
-
-  it("refuses a proof carrying ether, a wei of it", async () => {
-    const p = provePlan();
-    p.calls[0]!.value = 1n;
-    expect(codes(await proveGuard().check(p))).toEqual(["VAULT_MALFORMED"]);
-  });
-
-  it("refuses a second call riding along", () => {
-    const p = provePlan();
-    p.calls.push({ to: SPX, data: "0xa9059cbb" as Hex, value: 0n });
-    expect(staticCodes(p)).toEqual(["VAULT_MALFORMED"]);
-  });
-
-  it("refuses another chain", () => {
-    expect(staticCodes(provePlan({ chainId: 8453 }))).toEqual(["CHAIN_MISMATCH"]);
-  });
-
-  it("refuses no account to send it, and no holder to prove, rather than throwing", () => {
-    expect(staticCodes(provePlan({ account: `0x${"0".repeat(40)}` }))).toEqual(["VAULT_MALFORMED"]);
-    const noHolder = provePlan();
-    noHolder.intent = { ...noHolder.intent, holder: `0x${"0".repeat(40)}` };
-    expect(staticCodes(noHolder)).toEqual(["VAULT_MALFORMED"]);
-  });
-});
-
-describe("Red team — a proof that isn't the one stated, or of another block", () => {
-  it("refuses calldata that differs from the stated proof: another holder, or the halves swapped", () => {
-    const other = provePlan();
-    other.calls[0]!.data = encodeProve({ holder: ATTACKER, header: PROOF.header, accountProof: PROOF.accountProof, storageProof: PROOF.storageProof });
-    expect(staticCodes(other)).toEqual(["VAULT_MALFORMED"]);
-    const swapped = provePlan();
-    swapped.calls[0]!.data = encodeProve({ holder: HOLDER, header: PROOF.header, accountProof: PROOF.storageProof, storageProof: PROOF.accountProof });
-    expect(staticCodes(swapped)).toEqual(["VAULT_MALFORMED"]);
-    const earlier = provePlan();
-    earlier.calls[0]!.data = encodeProve(EARLIER);
-    expect(staticCodes(earlier)).toEqual(["VAULT_MALFORMED"]);
-  });
-
-  it("refuses a header for a different block than the one stated: its hash isn't the stated one, nor its number", async () => {
-    // Block 25,999,900's real header, sent as block 26,000,000's proof.
-    const provider = ScriptedSimulationProvider.succeedingWith(honestProofLogs());
-    const p = provePlan({ header: EARLIER.header, accountProof: [...EARLIER.accountProof], storageProof: [...EARLIER.storageProof] });
-    const verdict = await new VaultGuard(provider, OPTIONS).check(p);
-    expect(codes(verdict)).toEqual(["VAULT_MALFORMED", "VAULT_MALFORMED"]);
-    expect(verdict.violations[0]).toMatchObject({ detail: { expected: PROOF.blockHash, actual: EARLIER.blockHash } });
-    expect(verdict.violations[1]).toMatchObject({ detail: { expected: "26000000", actual: "25999900" } });
-    expect(provider.lastRequest).toBeNull();
-  });
-
-  it("refuses a block hash stated for another block than the header's", () => {
-    expect(staticCodes(provePlan({ blockHash: EARLIER.blockHash }))).toEqual(["VAULT_MALFORMED"]);
-  });
-
-  it("refuses a header whose number isn't the block stated, even with the hash that goes with it", () => {
-    // The real proof of 25,999,900 claimed as block 26,000,000's.
-    const p = provePlan({ blockNumber: PROOF.blockNumber }, EARLIER);
-    expect(runVaultChecks(p, 1).map((v) => v.detail?.["actual"])).toEqual(["25999900"]);
-  });
-
-  it("refuses a proof built against another block even when it agrees with itself: the Guard's own read of the block's hash", async () => {
-    // A made-up header for block 26,000,000, its hash stated with it, a state
-    // root its proof halves start from, and the calldata exactly that proof:
-    // everything consistent but the chain.
-    const provider = ScriptedSimulationProvider.succeedingWith(honestProofLogs());
-    const p = provePlan({}, FORGED);
-    expect(p.intent).toMatchObject({ blockNumber: PROOF.blockNumber, blockHash: FORGED_HASH, header: FORGED_HEADER });
-    expect(staticCodes(p)).toEqual([]);
-    const verdict = await new VaultGuard(provider, OPTIONS).check(p);
-    expect(codes(verdict)).toEqual(["VAULT_MALFORMED"]);
-    expect(verdict.violations[0]!.message).toMatch(/built against another block/);
-    expect(verdict.violations[0]).toMatchObject({ detail: { blockNumber: "26000000", expected: PROOF.blockHash, actual: FORGED_HASH } });
-    expect(provider.lastRequest).toBeNull();
-  });
-
-  it("refuses a proof whose block the service can't vouch for: no answer, an error, or no way to ask", async () => {
-    for (const blockHash of [async () => null, async () => Promise.reject(new Error("HTTP 503")), undefined]) {
-      const provider = ScriptedSimulationProvider.succeedingWith(honestProofLogs());
-      const options: VaultGuardOptions = { chainId: 1, requireSimulation: false, ...(blockHash === undefined ? {} : { blockHash }) };
-      const verdict = await new VaultGuard(provider, options).check(provePlan());
-      expect(verdict.level).toBe("rejected");
-      expect(codes(verdict)).toEqual(["VAULT_MALFORMED"]);
-      expect(verdict.violations[0]!.message).toMatch(/could not be read from your network service/);
-      expect(provider.lastRequest).toBeNull();
-    }
-  });
-
-  it("refuses proof halves of another block's state under the right header, before anything is test-run: they can only revert", async () => {
-    // Block 26,000,000's real header, its real hash, the calldata exactly the
-    // intent — and the halves of block 25,999,900's state, a real proof of
-    // another state. The registry would revert at ~650,000 gas, signed
-    // unchecked or not; the host's own builder refuses it, and so does this.
-    expect(EARLIER.stateRoot).not.toBe(PROOF.stateRoot);
-    for (const [halves, words] of [
-      [{ accountProof: [...EARLIER.accountProof], storageProof: [...EARLIER.storageProof] }, /does not start from block 26000000's state root/],
-      // The account half the block's own, the balance half another block's: SPX's storage root moved in between.
-      [{ storageProof: [...EARLIER.storageProof] }, /balance proof does not start from the storage root its account proof states/],
-    ] as const) {
-      const provider = ScriptedSimulationProvider.succeedingWith(honestProofLogs());
-      const p = provePlan(halves);
-      expect(staticCodes(p)).toEqual(["VAULT_MALFORMED"]);
-      for (const guard of [new VaultGuard(provider, OPTIONS), new VaultGuard(new NoSimulationProvider(), OPTIONS)]) {
-        const verdict = await guard.check(p);
-        expect(verdict.level).toBe("rejected");
-        expect(codes(verdict)).toEqual(["VAULT_MALFORMED"]);
-        expect(verdict.violations[0]!.message).toMatch(words);
-      }
-      expect(provider.lastRequest).toBeNull();
-    }
-  });
-
-  it("refuses a header the registry couldn't read, and a block that isn't stated", () => {
-    expect(staticCodes(provePlan({ header: "0x1234" as Hex }))).toEqual(["VAULT_MALFORMED"]);
-    expect(staticCodes(provePlan({ blockHash: "0x1234" as Hex }))).toEqual(["VAULT_MALFORMED"]);
-    expect(staticCodes(provePlan({ blockNumber: -1n }))).toEqual(["VAULT_MALFORMED"]);
-  });
-
-  it(`refuses a proof half that is empty, not bytes, or longer than ${MAX_PROOF_NODES} nodes`, () => {
-    // The intent alone changed: such a half can't even be encoded into a call.
-    const withIntent = (overrides: Partial<VaultProveTxPlan["intent"]>): VaultProveTxPlan => {
-      const p = provePlan();
-      p.intent = { ...p.intent, ...overrides };
-      return p;
-    };
-    for (const nodes of [[], ["0x"], ["0xzz"], "0x1234", Array.from({ length: MAX_PROOF_NODES + 1 }, () => PROOF.accountProof[0]!)]) {
-      expect(staticCodes(withIntent({ accountProof: nodes as Hex[] })), String(nodes)).toEqual(["VAULT_MALFORMED"]);
-      expect(staticCodes(withIntent({ storageProof: nodes as Hex[] })), String(nodes)).toEqual(["VAULT_MALFORMED"]);
-    }
-  });
-});
-
-describe("Red team — a proof whose simulation isn't the registry recording it", () => {
-  it("refuses a revert, and says in words that the holder is already proven (`NotNewer`)", async () => {
-    const until = PROOF.validUntil + 86_400n;
-    const provider = new ScriptedSimulationProvider({
-      status: "reverted",
-      revertReason: "execution reverted",
-      gasUsed: 90_000n,
-      logs: [],
-      returnData: notNewerData(until),
-    } satisfies SimulationOutcome);
-    const verdict = await new VaultGuard(provider, OPTIONS).check(provePlan());
-    expect(codes(verdict)).toEqual(["SIMULATION_REVERTED"]);
-    expect(verdict.violations[0]!.message).toMatch(/^the proof would revert: this address is already proven until /);
-    expect(verdict.violations[0]!.detail).toEqual({ reason: "NotNewer" });
-  });
-
-  it("refuses a revert it can't read, in the service's own words", async () => {
-    const verdict = await new VaultGuard(ScriptedSimulationProvider.reverting("out of gas"), OPTIONS).check(provePlan());
-    expect(codes(verdict)).toEqual(["SIMULATION_REVERTED"]);
-    expect(verdict.violations[0]!.message).toBe("out of gas");
-  });
-
-  it("refuses a simulation in which the registry records nothing: a look-alike's record is no record", async () => {
-    expect(codes(await proveGuard([]).check(provePlan()))).toEqual(["VAULT_NOT_DELIVERED"]);
-    expect(codes(await proveGuard([provenLog({}, ATTACKER)]).check(provePlan()))).toEqual(["VAULT_NOT_DELIVERED"]);
-  });
-
-  it("refuses two records from one proof", async () => {
-    expect(codes(await proveGuard([provenLog(), provenLog()]).check(provePlan()))).toEqual(["VAULT_MALFORMED"]);
-  });
-
-  it("refuses a record for another holder, another block, below the minimum, or valid for another time", async () => {
-    for (const figures of [
-      { holder: ATTACKER },
-      { blockNumber: EARLIER.blockNumber },
-      { balance: MIN_SPX - 1n },
-      { validUntil: PROOF.validUntil + 1n },
-    ]) {
-      const verdict = await proveGuard([provenLog(figures)]).check(provePlan());
-      expect(codes(verdict), JSON.stringify(figures, (_, v) => (typeof v === "bigint" ? v.toString() : v))).toEqual(["VAULT_MALFORMED"]);
-    }
-  });
-
-  it("refuses anything leaving the account or the holder, and any allowance either grants", async () => {
-    for (const [log, code] of [
-      [transferLog(SPX, HOLDER, ATTACKER, 1n), "UNEXPECTED_TOKEN_TRANSFER"],
-      [transferLog(WETH, USER, ATTACKER, 1n), "UNEXPECTED_TOKEN_TRANSFER"],
-      [transferLog(NATIVE, USER, ATTACKER, 1n), "UNEXPECTED_ETH_TRANSFER"],
-      [transferLog(NATIVE, HOLDER, ATTACKER, 1n), "UNEXPECTED_ETH_TRANSFER"],
-      [approvalLog(SPX, HOLDER, ATTACKER, 1n), "UNEXPECTED_APPROVAL"],
-      [approvalLog(USDC, USER, ATTACKER, 1n), "UNEXPECTED_APPROVAL"],
-      [malformedTransferLog(SPX), "UNDECODABLE_EFFECTS"],
-    ] as const) {
-      expect(codes(await proveGuard([...honestProofLogs(), log]).check(provePlan())), code).toEqual([code]);
-    }
-  });
-});
-
 // ─── Without a simulation ─────────────────────────────────────────────────────
 
 describe("when simulation is unavailable", () => {
@@ -1536,8 +1230,8 @@ describe("when simulation is unavailable", () => {
     }
   });
 
-  it("reports one that sends none as unverified, so closing stays possible, and proving", async () => {
-    for (const p of [createPlan(0n), closePlan(), triggerPlan(), v1ClosePlan(), v1TriggerPlan(), provePlan()]) {
+  it("reports one that sends none as unverified, so closing stays possible", async () => {
+    for (const p of [createPlan(0n), closePlan(), triggerPlan(), v1ClosePlan(), v1TriggerPlan()]) {
       const verdict = await new VaultGuard(new NoSimulationProvider(), OPTIONS).check(p);
       expect(verdict.level).toBe("unverified");
       expect(verdict.warnings.map((w) => w.code)).toEqual(["SIMULATION_UNAVAILABLE"]);
@@ -1547,55 +1241,21 @@ describe("when simulation is unavailable", () => {
   });
 
   it("refuses those too when the config demands simulation", async () => {
-    for (const p of [closePlan(), provePlan()]) {
+    for (const p of [closePlan()]) {
       const verdict = await new VaultGuard(new NoSimulationProvider(), { ...OPTIONS, requireSimulation: true }).check(p);
       expect(verdict.level).toBe("rejected");
     }
   });
 
-  it("still applies the static checks, and a proof's block check", async () => {
+  it("still applies the static checks", async () => {
     const p = closePlan();
     p.calls[0]!.to = ATTACKER;
     const verdict = await new VaultGuard(new NoSimulationProvider(), OPTIONS).check(p);
     expect(codes(verdict)).toEqual(["VAULT_MALFORMED"]);
-    // A proof built against another block is refused, not merely unchecked.
-    const forged = await new VaultGuard(new NoSimulationProvider(), OPTIONS).check(provePlan({}, FORGED));
-    expect(forged.level).toBe("rejected");
-    expect(codes(forged)).toEqual(["VAULT_MALFORMED"]);
   });
 });
 
-// ─── The rest of the Guard, and the host's helpers ────────────────────────────
-
-describe("a vault plan elsewhere in the Guard", () => {
-  it("is never a scheduled buy, even with its pause removed", () => {
-    // The schema pins a vault plan paused; a hand-built one without that is
-    // still refused, by name, because its vault makes its buys.
-    const intent: SwapIntent = {
-      version: 1,
-      chainId: 1,
-      account: USER,
-      recipient: USER,
-      tokenIn: NATIVE,
-      tokenOut: SPX,
-      maxAmountIn: AMOUNT,
-      minAmountOut: FLOOR,
-      deadline: NOW + 600n,
-      nonce: "0x01",
-    };
-    const progress: DcaProgress = { planId: "dca-vault", chainId: 1, owner: USER, signer: USER, buysDone: 0, committed: 0n, lastSlot: null };
-    const violations = runScheduleChecks({
-      plan: plan({ paused: false }),
-      progress,
-      slot: 0,
-      intents: [intent],
-      chainId: 1,
-      nowSeconds: NOW,
-    });
-    expect(violations.map((v) => v.code)).toEqual(["SCHEDULE_MISMATCH"]);
-    expect(violations[0]?.message).toMatch(/made by its vault, never by this tab/);
-  });
-});
+// ─── The host's helpers ───────────────────────────────────────────────────────
 
 describe("the host's helpers", () => {
   it("find the nonce a vault was made with, and nothing for a vault that is not one", () => {

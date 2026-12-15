@@ -31,7 +31,7 @@
  * and every timing edge, are the forge tests' to prove, where time can be
  * moved (`test/forge/Window.t.sol`). Every address is fresh:
  * anvil's default accounts carry an EIP-7702 delegation inherited from mainnet
- * (see modules/venue-uniswap-v2's native test) and are shared by every suite.
+ * and are shared by every suite.
  *
  * Requires a fork: `pnpm anvil:fork`.
  */
@@ -64,7 +64,6 @@ import {
   batcherAddress,
   buyFee,
   buyMaker,
-  communityWindowEndsAt,
   decodeVaultError,
   defaultCommunityWindow,
   deployRegistryCall,
@@ -98,11 +97,11 @@ import {
   DEFAULT_TURN_BUCKETS,
   bucketOf,
   onTurn,
-  turnEndsAtOf,
   turnOf,
   type VaultPlan,
   type VaultTerms,
 } from "../../src/index.js";
+import { communityWindowEndsAt, turnEndsAtOf } from "../../src/keeper-plan.js";
 import { keeperConfig, keeperTick, newKeeperState, type KeeperState } from "../../src/keeper.js";
 import { HOLDER, ensureHolderProven, ensureRelease, revertOf } from "./fork.js";
 

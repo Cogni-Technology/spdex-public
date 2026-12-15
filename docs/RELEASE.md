@@ -11,7 +11,7 @@ and `docs/KEEPER.md`; each step links to them.
 - **All at once** (`docs/DESIGN.md`, decision 28). A contract release's
   contracts, app and keeper go out the same day. The app built from its commit
   creates vaults only on the newest factory, and goes on showing, funding,
-  triggering and closing every listed release's vaults; the keeper built from
+  buying for and closing every listed release's vaults; the keeper built from
   it serves them all.
 - **An app-only release** (nothing under `packages/vault/contracts/` changes)
   skips parts 2 and 3.
@@ -44,11 +44,6 @@ can't be changed: a fix is a new address and a new entry in
       `docs/ARCHITECTURE.md` that repeats it, in one commit. A changed text
       bumps `DISCLAIMER_VERSION`, unless the current version has never
       shipped, so every browser shows it once.
-- [ ] **The donation address is yours.** The tip list ships one entry, "spDEX
-      donation vault" (`modules/tiplist-spx-community/module.js`,
-      `SPDEX_DONATION_ADDRESS` in `packages/core/src/tips.ts`). You hold its
-      key, or every signer of its Safe is someone you chose, and it can receive
-      SPX and WETH.
 - [ ] **The contracts are final.** Nothing under
       `packages/vault/contracts` is waiting to change, and the committed
       addresses are what the source builds to:
@@ -111,9 +106,9 @@ can't be changed: a fix is a new address and a new entry in
       means a new registry, and so a new factory; the batcher stays.
 - [ ] **The flash-borrow figure is current.** A proof can't be met with
       borrowed SPX, but the balance check at buy time can, and the release
-      notes publish what that costs (decision 17; the figure, from
-      `test/forge/FlashBorrow.t.sol`: `docs/UNISWAP-V4.md`, "What the
-      PoolManager lends"). Check that Uniswap v4's `PoolManager` still holds
+      notes publish what that costs (decision 17; the figure:
+      `docs/THREAT-MODEL.md`, "The community window and the SPX holder
+      registry"). Check that Uniswap v4's `PoolManager` still holds
       at least 690 SPX to lend:
       `cast call "$SPX" "balanceOf(address)(uint256)" 0x000000000004444c5dc75cB358380D2e3dE08A90 --rpc-url "$RPC"`.
 
@@ -144,8 +139,8 @@ The [runbook](#runbook-deploying-the-contracts) has the commands.
       `deployments.json`.
 - [ ] **It is a community keeper from release day**, like anyone's
       (decision 28): its `rewardTo` is an ordinary account kept for the SPX,
-      holding at least 690 SPX, proven once the registry is deployed, from the
-      app's **Prove another address** or with `SPDEX_KEEPER_PROVE=1`. Its
+      holding at least 690 SPX, proven once the registry is deployed, with
+      `SPDEX_KEEPER_PROVE=1`. Its
       log's `eligibility` record says it may be paid inside windows. It gets
       no special treatment, and counts in the report's concentration figure
       like any other keeper.
@@ -166,17 +161,16 @@ The [runbook](#runbook-deploying-the-contracts) has the commands.
       the keeper inside its community window, paid to the keeper's `rewardTo`
       and not to you: the check that the keeper is eligible.
 
-### 4. The network service
+### 4. The connection
 
 `docs/RPC-RUNBOOK.md`, "Alchemy setup", steps 1 to 5.
 
 - [ ] A separate account holds the key, its Domains allowlist is exactly the
       canonical origins, and it has a spending cap and alerts.
-- [ ] Step 5's checks pass from a shell: 200 with the origin, 403 without,
-      `eth_simulateV1` answers, and so does `eth_getProof` for SPX at the
-      `finalized` block, which **Prove my SPX** needs. Where a service refuses
-      it, the app falls back to a pasted proof, which works the long way round
-      (`docs/RPC-RUNBOOK.md`, "Proving SPX held: `eth_getProof`").
+- [ ] Step 5's checks pass from a shell: 200 with the origin, 403 without, and
+      `eth_simulateV1` answers.
+- [ ] The public service answers `eth_simulateV1` too.
+- [ ] The disclaimer names both providers.
 
 ### 5. Build settings
 
@@ -187,16 +181,11 @@ a stranger's copy) and not from a built-in domain.
 
 | Setting | What it gives the release | Unset |
 |---|---|---|
-| `VITE_SPDEX_SOURCE_URL` | The `git clone` in Verify this build, the footer's Source link, and two doc links built from it as GitHub browses a repository (`<source>/blob/HEAD/<path>#<anchor>`, so the source should be a GitHub or GitLab address): "Becoming a community keeper" in Help run the network and Community keeping, and the list of services that answer `eth_getProof` beside Paste a proof | "This build doesn't say where its source is published." The two doc links are left out |
+| `VITE_SPDEX_SOURCE_URL` | The footer's Source link | No link |
 | `VITE_SPDEX_FEEDBACK_URL` | The footer's Feedback link | No link: testers have no way to reach the issue forms |
-| `VITE_SPDEX_APP_URL` | The link on "I bought" cards and in calendar files | "open #receipt=… in any spDEX", and no link in calendar files |
-| `VITE_SPDEX_DEFAULT_RPC_URL` and `VITE_SPDEX_CANONICAL_ORIGIN` | The built-in network service, offered beside the visitor's own in Welcome's first step at those origins | Welcome's first step offers no built-in service: a key of their own or the public service |
+| `VITE_SPDEX_DEFAULT_RPC_URL` and `VITE_SPDEX_CANONICAL_ORIGIN` | The built-in connection, used at those origins | The public service everywhere |
 
-- [ ] All five are set, the key and its origins together or neither.
-- [ ] `pnpm fx:bands` passes, as the weekly "Currency bands" workflow should
-      have been saying. Don't re-read `FX_REFERENCE` at a recent block: the
-      strict gate would fail (`docs/IPFS-RELEASE.md`, "Read the currency
-      feeds").
+- [ ] All four are set, the key and its origins together or neither.
 
 ### 6. Gate, tag, build, publish
 
@@ -238,25 +227,18 @@ a stranger's copy) and not from a built-in domain.
 
 Open the published address in a browser that has never seen spDEX.
 
-- [ ] The disclaimer shows, then **Connect to Ethereum**: your own free key
-      first, marked **Recommended**, then **Use a free public service**, then
-      **Continue with spDEX's built-in service** as a link. That link shows
-      only at the canonical origins; choose it, and the app reads the chain.
-- [ ] A price check on **Buy SPX** does not say "Not checked".
-- [ ] **Recurring** → **Set and forget** offers **Create and fund vault**, not
-      "Vaults aren't set up on this network yet", and the plan has its one
-      line on who may earn its fee and for how long.
-- [ ] **Collective DCA** reads every listed factory, and **Trust and exits** →
-      **Verify this build** shows the source address and the commands.
-- [ ] **Help run the network** → **Community keeping**, opened with the
-      keeper's `rewardTo` connected, says it is eligible and until when.
+- [ ] The disclaimer shows, and nothing is requested before it is accepted (the
+      browser's network panel).
+- [ ] The footer names the built-in service, and at an IPFS gateway's address the
+      public one.
+- [ ] The form shows a price, the fees and a network fee, and **Start auto-buy**
+      is offered once a wallet with ETH is connected.
+- [ ] An auto-buy you start on a phone gets its first buy from a keeper, and stops.
 - [ ] The footer has **Feedback**, and it opens the issue forms.
 - [ ] The keeper's log shows it found every listed factory, that its
       `rewardTo` is eligible, and that it is waiting.
 - [ ] `pnpm mainnet:smoke` passes against the published address
-      (`docs/MAINNET-SMOKE.md`), Help run the network included, with its
-      holder agent proven: run it at a quiet hour, or that spec is skipped
-      for the gas.
+      (`docs/MAINNET-SMOKE.md`).
 
 ## Where the contracts are
 
@@ -358,8 +340,8 @@ WETH=0x…
 ```
 
 Each `.calldata` file is the deployer's whole input, salt then init code: byte
-for byte what the app's **Set up vaults on this network** and the keeper's
-`--deploy-batcher` send. Other bytes would land at another address.
+for byte what `pnpm dev:fork` (on a fork) and the keeper's `--deploy-batcher`
+send. Other bytes would land at another address.
 
 ### 3. Rehearse on a fork
 
@@ -375,12 +357,10 @@ pnpm dev:fund 0xThatAddress
 Add `--legacy` to each `cast send` there: a fork that has mined nothing passes
 cast's fee-history request upstream, where an archive endpoint refuses it.
 Don't use an anvil test key: those accounts pass on any ether they receive
-(`docs/TRY-IT.md`). The app's path is rehearsed in `docs/TRY-IT.md`, "Set up
-vaults on the fork".
+(`docs/TRY-IT.md`).
 
 The path that has deployed on Ethereum is `cast send` by hand with a keystore;
-the app's and the keeper's `--deploy-batcher` have not, so rehearse whichever
-you use.
+the keeper's `--deploy-batcher` has not, so rehearse it if you use it.
 
 ### 4. Dry run, on Ethereum
 
@@ -403,8 +383,8 @@ factory's needs the registry, which isn't there yet, so that call alone puts
 the registry's code at its address (`--override-code`); nothing on chain
 changes. If it prints the factory's address, the constructor's checks pass in
 this block. If it reverts while nothing is at the address, a market check
-failed: run the app against the same endpoint, where **Set and forget** shows
-**Vaults aren't available right now** and names the check, and try later. If
+failed, and `cast call --create` on the factory's init code (step 6) shows which:
+try later. If
 `cast code` prints more than `0x`, the contract is already there: go to that
 step's checks.
 
@@ -459,15 +439,6 @@ cast call "$FACTORY" "vaultCount()(uint256)" --rpc-url "$RPC"      # 0
 cast call "$FACTORY" "registry()(address)" --rpc-url "$RPC"        # the registry
 cast call "$IMPLEMENTATION" "registry()(address)" --rpc-url "$RPC" # the registry
 ```
-
-**Or from the app.** Run this same source (`pnpm dev:web`) on your mainnet
-endpoint, connect the wallet that will pay, and open **Buy SPX** →
-**Recurring** → **Set and forget** → **Set up vaults on this network**. It
-runs step 4's dry runs before your wallet opens
-(`factoryRefusalBeforeRegistry`), so a factory the market would refuse is
-caught before the registry is paid for, then sends the registry's call (when
-it isn't there) and the factory's, each confirmed before the next. The same
-checks apply; each block is on the transaction's page. The batcher is step 7.
 
 ### 7. The batcher
 
@@ -664,8 +635,7 @@ changed.
 - **A fault is found in a deployed contract.** It can't be patched. The way
   out for owners is `close()`, and the fix is a new contract release listed
   beside the old one (`docs/SECURITY.md`, "Reporting a vulnerability"). For
-  a fault in the registry, a build sets the notice prepared for it,
-  `REGISTRY_ADVISORY` (`apps/web/src/lib/dca/advisory.ts`), while the fixed
+  a fault in the registry, release a build whose form says so while the fixed
   contracts ship (decision 31; what it costs and why vaults go on being
   created: `docs/THREAT-MODEL.md`, "The community window and the SPX holder
   registry").

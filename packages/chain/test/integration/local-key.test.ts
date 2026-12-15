@@ -7,14 +7,8 @@
  * hash the node reports, or that a swap signed by one address really delivers
  * to another. This does.
  *
- * It is also where `estimateBuyGas` is held to account. The figures in that
- * function's comment were measured once; these tests measure again on every
- * run, so a change that made buys dearer than the budgeted gas fails here
- * rather than as a plan that stalls weeks into its schedule.
- *
  * Every address is fresh. anvil's default accounts carry an EIP-7702 sweeper
- * delegation inherited from mainnet (see modules/venue-uniswap-v2's native
- * test), so ether sent to one is forwarded away; and their balances are shared
+ * delegation inherited from mainnet, so ether sent to one is forwarded away; and their balances are shared
  * by every suite, so they are never `anvil_setBalance`d. A key generated here
  * has no history, no code and no delegate.
  *
@@ -28,7 +22,6 @@ import { TOKENS } from "../../src/constants.js";
 import { httpRpc } from "../../src/reader.js";
 import {
   addressOfKey,
-  estimateBuyGas,
   generateSpendingKey,
   maxCostOf,
   prepareTransaction,
@@ -152,10 +145,7 @@ describe("a locally held key on the fork", () => {
     expect(BigInt((await rpc("eth_getTransactionCount", [wallet.address, "latest"])) as string)).toBe(1n);
   });
 
-  it("buys with ether and delivers to a different address, inside the native gas budget", async () => {
-    // The autopilot shape: the spending wallet pays, the owner receives. The
-    // Guard measures delivery at the recipient; this shows the router honours
-    // a recipient that is not the signer, from a key this code holds.
+  it("buys with ether and delivers to a different address, within its own estimate", async () => {
     const wallet = await freshAddress(ETHER);
     const owner = await freshAddress();
     const amountIn = 10n ** 16n;
@@ -172,65 +162,9 @@ describe("a locally held key on the fork", () => {
       value: amountIn,
       chainId: CHAIN_ID,
     });
-    // The recipient holds no SPX yet, which is the dearer case the budget covers.
-    expect(tx.gas).toBeLessThanOrEqual(estimateBuyGas("native"));
-
     const receipt = await signAndSend(wallet.key, tx);
     expect(BigInt(receipt.gasUsed)).toBeLessThanOrEqual(tx.gas);
     expect(await tokenBalance(SPX, owner.address)).toBeGreaterThanOrEqual(floor);
-    expect(await tokenBalance(SPX, wallet.address)).toBe(0n);
-  });
-
-  it("sells a token for someone else — an exact approval, then the swap — inside the token gas budget", async () => {
-    const wallet = await freshAddress(ETHER);
-    const owner = await freshAddress();
-
-    // Stock the wallet with a little SPX, the way a token-budget plan would be funded.
-    const stock = await prepareTransaction(rpc, {
-      from: wallet.address,
-      to: V2_ROUTER,
-      data: encodeFunctionData({
-        abi: routerAbi,
-        functionName: "swapExactETHForTokens",
-        args: [await minOut(5n * 10n ** 15n, [WETH, SPX]), [WETH, SPX], wallet.address, DEADLINE],
-      }),
-      value: 5n * 10n ** 15n,
-      chainId: CHAIN_ID,
-    });
-    await signAndSend(wallet.key, stock);
-    const amountIn = await tokenBalance(SPX, wallet.address);
-    expect(amountIn).toBeGreaterThan(0n);
-
-    // The Guard allows an approval of exactly the amount sold and no more, so
-    // every token buy pays for one; the budget has to include it.
-    const approve = await prepareTransaction(rpc, {
-      from: wallet.address,
-      to: SPX,
-      data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [V2_ROUTER, amountIn] }),
-      value: 0n,
-      chainId: CHAIN_ID,
-    });
-    await signAndSend(wallet.key, approve);
-
-    const floor = await minOut(amountIn, [SPX, WETH]);
-    const ownerBefore = await ethBalance(owner.address);
-    const swap = await prepareTransaction(rpc, {
-      from: wallet.address,
-      to: V2_ROUTER,
-      data: encodeFunctionData({
-        abi: routerAbi,
-        functionName: "swapExactTokensForETH",
-        args: [amountIn, floor, [SPX, WETH], owner.address, DEADLINE],
-      }),
-      value: 0n,
-      chainId: CHAIN_ID,
-    });
-    // Sequential nonces from the pending count, with nothing reused.
-    expect([stock.nonce, approve.nonce, swap.nonce]).toEqual([0, 1, 2]);
-    expect(approve.gas + swap.gas).toBeLessThanOrEqual(estimateBuyGas("token"));
-
-    await signAndSend(wallet.key, swap);
-    expect((await ethBalance(owner.address)) - ownerBefore).toBeGreaterThanOrEqual(floor);
     expect(await tokenBalance(SPX, wallet.address)).toBe(0n);
   });
 });

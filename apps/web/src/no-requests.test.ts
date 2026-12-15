@@ -1,14 +1,11 @@
 /**
- * Every request spDEX makes goes to the network service in use (the built-in
- * one the disclaimer names, or one the person chose) or the relay the person
- * chose (AGENTS.md rule 4: no telemetry, analytics or error reporting). Nothing
- * else checks that mechanically: the `lint` stage runs nothing, and the CSP
- * leaves `connect-src` open so people can choose any endpoint. This is the
- * partial check.
+ * Every request spDEX makes goes to the release's built-in connection or the
+ * public service it falls back to (AGENTS.md rule 4: no telemetry, analytics
+ * or error reporting). The built page's `connect-src` names exactly those two
+ * (vite.config.ts `connectOnly`), so the browser refuses any other; this reads
+ * the code, so one is never written in the first place.
  *
- * It reads the app's source, the host packages', the module SDK's and the
- * first-party modules' (the `index.mjs` the app runs natively and the
- * `module.js` the sandbox runs; tests aside), parsed, and fails on each way
+ * It reads the app's source and the packages' (tests aside), parsed, and fails on each way
  * the code could make a request: any reference to `fetch`, `XMLHttpRequest`,
  * `WebSocket`, `EventSource` or `sendBeacon` (a call, or a reference kept to
  * call later: `const f = fetch`, `fetch.call(…)`, `globalThis["fetch"]`),
@@ -27,8 +24,7 @@
  * condition is skipped: testing whether a browser understands an address
  * fetches nothing. The picture is named only where there are three columns
  * (85em), so no phone loads it, whichever way it is held. So is the page
- * itself, index.html, and the art's components (components/shell/art):
- * inline SVG only, with no link, image or `<use>` that could name an address.
+ * itself, index.html.
  *
  * What it can't see is a request made some other way: a remote `src` on an
  * element React renders, a name built at run time (`globalThis[name]`). The
@@ -47,19 +43,8 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 const SCANNED_DIRS = [
   "apps/web/src",
-  ...["chain", "core", "config", "guard", "host", "router", "ui", "vault", "module-sdk"].map((p) => `packages/${p}/src`),
+  ...["chain", "core", "guard", "ui", "vault"].map((p) => `packages/${p}/src`),
 ];
-
-/**
- * The first-party modules' code, as the app runs it: `index.mjs` natively
- * (engine.ts imports it), `module.js` in the sandbox. Conformance runs them
- * in QuickJS, which has no `fetch`, so a guarded `globalThis.fetch?.(…)` would
- * pass it and still make a request natively.
- */
-const MODULE_FILES = readdirSync(join(ROOT, "modules"), { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
-  .flatMap((entry) => ["index.mjs", "module.js"].map((file) => `modules/${entry.name}/${file}`))
-  .filter((file) => existsSync(join(ROOT, file)));
 
 /** The browser's ways to make a request, by the name code reaches them under. */
 const REQUEST_NAMES = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon"] as const;
@@ -86,37 +71,8 @@ const ALLOWED: readonly Allowance[] = [
     call: "fetch",
     count: 1,
     why:
-      "httpRpc: every JSON-RPC read, to the network service in use: the built-in one the disclaimer names (used " +
-      "without asking only at its publisher's origin) or the one the person chose. A request answered HTTP 429 is " +
-      "sent once more, to the same service.",
-  },
-  {
-    file: "apps/web/src/lib/submit.ts",
-    call: "fetch",
-    count: 2,
-    why: "Private sending: a JSON-RPC post and a signed transaction, both to the relay the person chose.",
-  },
-  {
-    file: "apps/web/src/components/FirstRun.tsx",
-    call: "fetch",
-    count: 1,
-    why:
-      "Asking the service the person just typed, or just picked by its button (on the first-run screen or the " +
-      "built-in service's notice), which chain it serves.",
-  },
-  {
-    file: "apps/web/src/lib/culture/card.ts",
-    call: "new Image(",
-    count: 1,
-    why: 'The "I bought" card\'s PNG: the card\'s own SVG, as a data: URL, drawn onto a canvas. A data: URL makes no request.',
-  },
-  {
-    file: "apps/web/src/lib/culture/card.ts",
-    call: "fetch",
-    count: 1,
-    why:
-      'The "I bought" card\'s PNG embeds the display faces fonts.css already loads: the four font files are read back ' +
-      "from this copy's own origin (the build's assets, by the URLs the build gives them), never another. Nothing is sent.",
+      "httpRpc: every JSON-RPC read, to one of the two services the build names (apps/web/src/lib/connection.ts). " +
+      "A request answered HTTP 429 is sent once more, to the same service.",
   },
 ];
 
@@ -211,7 +167,7 @@ function notificationImageKeys(code: string): number[] {
   return [...code.matchAll(NOTIFICATION_IMAGE_KEY)].map((m) => lineOf(code, m.index));
 }
 
-const FILES = [...SCANNED_DIRS.flatMap(sourceFiles), ...MODULE_FILES];
+const FILES = [...SCANNED_DIRS.flatMap(sourceFiles)];
 const SOURCE = new Map(FILES.map((file) => [file, readFileSync(join(ROOT, file), "utf8")]));
 const CODE = new Map([...SOURCE].map(([file, source]) => [file, withoutComments(file, source)]));
 
@@ -220,14 +176,11 @@ const CODE = new Map([...SOURCE].map(([file, source]) => [file, withoutComments(
 describe("requests", () => {
   it("reads the source it claims to", () => {
     // A scan that found nothing would pass everything.
-    expect(FILES.length).toBeGreaterThan(100);
+    expect(FILES.length).toBeGreaterThan(60);
     for (const allowance of ALLOWED.filter((a) => !a.pending)) expect(FILES).toContain(allowance.file);
-    // Every first-party module, in both forms.
-    expect(MODULE_FILES.filter((f) => f.endsWith("/index.mjs")).length).toBeGreaterThanOrEqual(5);
-    expect(FILES).toContain("packages/module-sdk/src/index.ts");
   });
 
-  it("go only where the person chose: every request call is an allowed one", () => {
+  it("go only where the release says: every request call is an allowed one", () => {
     const problems: string[] = [];
     for (const [file, source] of SOURCE) {
       for (const [call, lines] of requestsIn(file, source)) {
@@ -241,7 +194,7 @@ describe("requests", () => {
     }
     expect(
       problems,
-      "Every request goes to the network service in use (the built-in one the disclaimer names, or one the person chose) or the relay the person chose (AGENTS.md rule 4). If this one does, add it to ALLOWED with where it goes; if not, it has to go.",
+      "Every request goes to the built-in connection or the public service it falls back to (AGENTS.md rule 4). If this one does, add it to ALLOWED with where it goes; if not, it has to go.",
     ).toEqual([]);
   });
 
@@ -466,24 +419,6 @@ describe("stylesheets and the page", () => {
     expect(check('@supports (background-image: image-set("a.avif" type("image/avif"))) { a { color: red; } }')).toEqual([]);
   });
 
-  it("the art's components name no address: no image, no remote link, nothing but inline SVG", () => {
-    const dir = "apps/web/src/components/shell/art";
-    const files = sourceFiles(dir);
-    expect(files.length).toBeGreaterThanOrEqual(6);
-    for (const file of files) {
-      const code = withoutComments(file, readFileSync(join(ROOT, file), "utf8"));
-      expect(code, file).not.toMatch(/\b(?:href|xlinkHref|src|srcSet)\s*=\s*\{?\s*["'`](?:[a-z][a-z\d+.-]*:)?\/\//i);
-      expect(code, file).not.toMatch(/<(?:img|image|foreignObject|use)\b/);
-      // Decoration only: hidden from assistive technology, never focusable.
-      if (/<svg\b/.test(code)) {
-        expect(code, file).toContain('aria-hidden="true"');
-        expect(code, file).toContain('focusable="false"');
-      }
-      // Small: each piece of art stays under 3 KB of source.
-      expect(readFileSync(join(ROOT, file)).byteLength, file).toBeLessThan(3_072);
-    }
-  });
-
   it("the page loads nothing from another origin: no remote script, stylesheet or preload", () => {
     const html = readFileSync(join(ROOT, "apps/web/index.html"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
     const remote = [...html.matchAll(/\b(?:src|href)\s*=\s*["']((?:[a-z][a-z\d+.-]*:)?\/\/[^"']*)["']/gi)].map((m) => m[1]);
@@ -491,5 +426,8 @@ describe("stylesheets and the page", () => {
     // The CSP still allows only this origin for everything but connections.
     expect(html).toMatch(/default-src 'self'/);
     expect(html).not.toMatch(/font-src|style-src [^;"]*https?:/);
+    // Closed as written: only the build opens it, to the services it names.
+    expect(html).toContain("connect-src 'self';");
+    expect(html).not.toMatch(/unsafe-eval/);
   });
 });

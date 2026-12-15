@@ -30,7 +30,6 @@ import {
 } from "viem";
 import type { Address, Hex } from "@spdex/core";
 import {
-  COMMUNITY_WINDOW_PRESETS,
   DEPLOYMENTS,
   DETERMINISTIC_DEPLOYER,
   EXECUTE_GAS,
@@ -90,7 +89,6 @@ import {
   MAINNET_DEPLOYMENT,
   MAINNET_FACTORY,
   MAINNET_IMPLEMENTATION,
-  OWNER_SEARCH_MAX_QUERIES,
   VAULT_ABI,
   VAULT_ARGS_LENGTH,
   VAULT_LIMITS,
@@ -108,7 +106,6 @@ import {
   encodeRescue,
   encodeVaultArgs,
   factoryAddress,
-  findVaultsByOwner,
   factoryInitCode,
   fundingRoom,
   implementationAddress,
@@ -405,7 +402,7 @@ describe("encoding", () => {
     expect(encodeExecuteV1()).toBe(toFunctionSelector("execute()"));
   });
 
-  it("Trigger now pays the owner back where the vault takes rewardTo, and sends v1's execute(), which pays its caller", () => {
+  it("Buy now pays the owner back where the vault takes rewardTo, and sends v1's execute(), which pays its caller", () => {
     expect(encodeTrigger({ release: "v2", owner: OWNER })).toBe(encodeExecute(OWNER));
     expect(encodeTrigger({ release: "v2", owner: OWNER.toUpperCase().replace("0X", "0x") as Address })).toBe(encodeExecute(OWNER));
     expect(encodeTrigger({ release: "v1", owner: OWNER })).toBe("0x61461954");
@@ -807,14 +804,9 @@ describe("plans", () => {
     expect(maxCommunityWindow(300n)).toBe(75n);
     expect(maxCommunityWindow(3_600n)).toBe(900n);
     expect(maxCommunityWindow(86_400n)).toBe(3_600n);
-    expect(COMMUNITY_WINDOW_PRESETS).toEqual([60n, 300n, 900n, 1_800n, 3_600n]);
     for (const interval of [300n, 301n, 1_000n, 3_600n, 14_400n, 86_400n, 7n * 86_400n, 366n * 86_400n]) {
       const window = defaultCommunityWindow(interval);
       expect(termsProblems(plan({ interval, communityWindow: window, maxBuys: 1n }), NOW), String(interval)).toEqual([]);
-      // Every preset the app enables is one the factory accepts.
-      for (const preset of COMMUNITY_WINDOW_PRESETS.filter((p) => p <= maxCommunityWindow(interval))) {
-        expect(termsProblems(plan({ interval, communityWindow: preset, maxBuys: 1n }), NOW)).toEqual([]);
-      }
     }
   });
 });
@@ -1164,7 +1156,7 @@ describe("whyNotNow", () => {
 
   it("is null exactly when a buy is due, funded and inside its floor", () => {
     expect(whyNotNow(vaultState())).toBeNull();
-    // Inside the community window too: Trigger now pays the owner, whom the window never refuses.
+    // Inside the community window too: Buy now pays the owner, whom the window never refuses.
     expect(vaultCommunityWindow(vaultState())!.inWindow).toBe(true);
   });
 
@@ -1513,347 +1505,6 @@ describe("simulateFactoryDeployment", () => {
 });
 
 // ─── Finding an owner's vaults ───────────────────────────────────────────────
-
-describe("findVaultsByOwner", () => {
-  const OTHER: Address = "0x00000000000000000000000000000000000000cc";
-  const vaultAt = (n: number): Address => `0x${n.toString(16).padStart(40, "0")}` as Address;
-  const createdEvent = FACTORY_ABI.find((i) => i.type === "event" && i.name === "VaultCreated")!;
-
-  interface Log {
-    address: string;
-    topics: Hex[];
-    data: Hex;
-    blockNumber: Hex;
-    logIndex: Hex;
-  }
-
-  /** A `VaultCreated` log at `block`, by default the factory's, for OWNER. */
-  const created = (vault: Address, block: number, options: { owner?: Address; emitter?: Address; logIndex?: number } = {}): Log => ({
-    address: options.emitter ?? MAINNET_FACTORY,
-    topics: encodeEventTopics({ abi: FACTORY_ABI, eventName: "VaultCreated", args: { owner: options.owner ?? OWNER, vault } }) as Hex[],
-    data: encodeAbiParameters(createdEvent.inputs.filter((input) => !input.indexed), [0n, terms(), 0n]),
-    blockNumber: `0x${block.toString(16)}`,
-    logIndex: `0x${(options.logIndex ?? 0).toString(16)}`,
-  });
-
-  interface Filter {
-    address: string;
-    fromBlock: string;
-    toBlock: string;
-    topics: (string | null)[];
-  }
-
-  /**
-   * An endpoint holding `logs`, answering `nonces` with `count` (a figure, or
-   * one by block: a number, or "latest") and the latest block with `head`. It
-   * filters by block range, emitter and owner topic the way a node does —
-   * unless `ignoresFilters`, as a careless one might — and refuses any range
-   * wider than `maxSpan`, or one `refuse` rejects. `calls` has the block each
-   * `nonces` was asked at.
-   */
-  function chain(input: {
-    count: bigint | ((block: number | "latest") => bigint);
-    head?: number | (() => number);
-    logs?: Log[];
-    maxSpan?: number;
-    ignoresFilters?: boolean;
-    refuse?: (from: number, to: number) => string | null;
-  }) {
-    const queries: { from: number; to: number; refused: boolean; filter: Filter }[] = [];
-    const methods: string[] = [];
-    const calls: (number | "latest")[] = [];
-    const rpc = async (method: string, params: unknown[]): Promise<unknown> => {
-      methods.push(method);
-      if (method === "eth_call") {
-        const tag = params[1] as string;
-        const block = tag === "latest" ? "latest" : Number(BigInt(tag));
-        calls.push(block);
-        const count = typeof input.count === "function" ? input.count(block) : input.count;
-        return encodeAbiParameters([{ type: "uint256" }], [count]);
-      }
-      if (method === "eth_blockNumber") {
-        const head = typeof input.head === "function" ? input.head() : (input.head ?? 1_000);
-        return `0x${head.toString(16)}`;
-      }
-      if (method !== "eth_getLogs") throw new Error(`the method ${method} does not exist`);
-      const filter = params[0] as Filter;
-      const from = Number(BigInt(filter.fromBlock));
-      const to = Number(BigInt(filter.toBlock));
-      const why = to - from + 1 > (input.maxSpan ?? Infinity) ? `block range is too wide (max is ${input.maxSpan})` : (input.refuse?.(from, to) ?? null);
-      queries.push({ from, to, refused: why !== null, filter });
-      if (why !== null) throw new Error(why);
-      return (input.logs ?? []).filter((log) => {
-        const block = Number(BigInt(log.blockNumber));
-        if (block < from || block > to) return false;
-        if (input.ignoresFilters) return true;
-        return log.address.toLowerCase() === filter.address.toLowerCase() && log.topics[0] === filter.topics[0] && log.topics[1] === filter.topics[1];
-      });
-    };
-    return { rpc, queries, methods, calls };
-  }
-
-  /** How many of OWNER's vaults `logs` hold at or below `block`: the factory's count there. */
-  const countIn = (logs: Log[]) => (block: number | "latest") =>
-    BigInt(logs.filter((log) => block === "latest" || Number(BigInt(log.blockNumber)) <= block).length);
-
-  it("counts first: an owner who created nothing costs one call and no log query", async () => {
-    const endpoint = chain({ count: 0n });
-    expect(await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER)).toEqual({ vaults: [], expected: 0n, complete: true });
-    expect(endpoint.methods).toEqual(["eth_call"]);
-  });
-
-  it("counts again at the block it searches to, so a newer vault never stands in for an older one it didn't reach", async () => {
-    // Three vaults; the third made between the first count and the read of the
-    // newest block. Counted at "latest" before it existed, two, and the logs
-    // up to the newest block name the two newest: "complete", with the oldest
-    // missing and nothing said. Counted at the block searched to, three.
-    const logs = [created(vaultAt(1), 100), created(vaultAt(2), 900), created(vaultAt(3), 995)];
-    const raced = chain({ count: (block) => (block === "latest" ? 2n : countIn(logs)(block)), head: 1_000, logs });
-    const found = await findVaultsByOwner(raced.rpc, MAINNET_FACTORY, OWNER, { chunk: 50n });
-    expect(found).toMatchObject({ vaults: [vaultAt(3), vaultAt(2), vaultAt(1)], expected: 3n, complete: true });
-    expect(raced.calls).toEqual(["latest", 1_000]);
-
-    // A node whose newest block lags the one "latest" was read at: the third
-    // vault isn't there yet, so it is neither counted nor looked for, and the
-    // two that are, are all of them.
-    const lagging = chain({ count: countIn(logs), head: 990, logs });
-    expect(await findVaultsByOwner(lagging.rpc, MAINNET_FACTORY, OWNER, { chunk: 50n })).toMatchObject({
-      vaults: [vaultAt(2), vaultAt(1)],
-      expected: 2n,
-      complete: true,
-    });
-  });
-
-  it("keeps the count when the newest block, or the count there, can't be read: the owner has vaults, and says so", async () => {
-    const noHead = chain({ count: 2n });
-    const rpc = async (method: string, params: unknown[]) => {
-      if (method === "eth_blockNumber") throw new Error("upstream timed out");
-      return noHead.rpc(method, params);
-    };
-    expect(await findVaultsByOwner(rpc, MAINNET_FACTORY, OWNER)).toEqual({
-      vaults: [],
-      expected: 2n,
-      complete: false,
-      refusal: "upstream timed out",
-    });
-    expect(noHead.queries).toEqual([]);
-
-    const noState = chain({ count: 3n });
-    const pruned = async (method: string, params: unknown[]) => {
-      if (method === "eth_call" && params[1] !== "latest") throw new Error("header not found");
-      return noState.rpc(method, params);
-    };
-    expect(await findVaultsByOwner(pruned, MAINNET_FACTORY, OWNER)).toEqual({
-      vaults: [],
-      expected: 3n,
-      complete: false,
-      refusal: "header not found",
-    });
-  });
-
-  describe("with the vaults the caller already knows", () => {
-    const vaultOf = (nonce: bigint, owner: Address = OWNER) => predictVault({ factory: MAINNET_FACTORY, owner, nonce, terms: terms() });
-    const known = (nonce: bigint) => ({ vault: vaultOf(nonce), terms: terms() });
-
-    it("reads no log when they are every vault the factory counts", async () => {
-      const endpoint = chain({ count: 2n });
-      expect(await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { known: [known(1n), known(0n)] })).toEqual({
-        vaults: [],
-        expected: 2n,
-        complete: true,
-      });
-      expect(endpoint.methods).toEqual(["eth_call", "eth_blockNumber", "eth_call"]);
-    });
-
-    it("looks only for the rest, and a vault made after the count doesn't stand in for one of them", async () => {
-      // Two counted. The caller knows the second (nonce 1) and a third made
-      // since (nonce 2), which the count doesn't include: the first is still
-      // to find, and is.
-      const endpoint = chain({ count: 2n, logs: [created(vaultOf(0n), 100), created(vaultOf(1n), 900)] });
-      const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { chunk: 50n, known: [known(1n), known(2n)] });
-      expect(found).toMatchObject({ vaults: [vaultOf(1n), vaultOf(0n)], expected: 2n, complete: true, searchedFrom: 51n });
-      // Were the third counted, the search would have stopped at the second
-      // and called itself complete.
-      expect(endpoint.queries.length).toBeGreaterThan(1);
-    });
-
-    it("counts only what its address proves: this owner's, on the terms given", async () => {
-      const endpoint = chain({ count: 1n });
-      const elsewhere = { vault: vaultOf(0n, "0x00000000000000000000000000000000000000dd"), terms: terms() };
-      const misdescribed = { vault: vaultOf(0n), terms: terms({ maxBuys: 9n }) };
-      for (const claim of [elsewhere, misdescribed]) {
-        expect(await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { known: [claim] })).toMatchObject({
-          vaults: [],
-          expected: 1n,
-          complete: false,
-        });
-      }
-    });
-  });
-
-  it("reads the factory's logs for this owner newest first, and stops once it has every vault the factory counts", async () => {
-    const logs = [created(vaultAt(1), 900), created(vaultAt(2), 950), created(vaultAt(3), 990)];
-    // An older vault it has no reason to reach: all three are found before it.
-    const endpoint = chain({ count: 3n, logs: [created(vaultAt(9), 100), ...logs] });
-    const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { chunk: 50n });
-    expect(found).toEqual({ vaults: [vaultAt(3), vaultAt(2), vaultAt(1)], expected: 3n, complete: true, searchedFrom: 851n });
-    expect(endpoint.queries.map(({ from, to }) => [from, to])).toEqual([
-      [951, 1000],
-      [901, 950],
-      [851, 900],
-    ]);
-    // Asked of the factory, for this owner: the owner is the event's first indexed topic.
-    const filter = endpoint.queries[0]!.filter;
-    expect(filter.address).toBe(MAINNET_FACTORY);
-    expect(filter.topics).toEqual(
-      encodeEventTopics({ abi: FACTORY_ABI, eventName: "VaultCreated", args: { owner: OWNER } }).slice(0, 2),
-    );
-  });
-
-  it("searches v1's factory for v1's VaultCreated, whose topic differs from v2's", async () => {
-    const v1Event = V1_FACTORY_ABI.find((i) => i.type === "event" && i.name === "VaultCreated")!;
-    const { communityWindow: _w, ...v1Shape } = v1Terms();
-    const v1Created = (vault: Address, block: number): Log => ({
-      address: V1_MAINNET_FACTORY,
-      topics: encodeEventTopics({ abi: V1_FACTORY_ABI, eventName: "VaultCreated", args: { owner: OWNER, vault } }) as Hex[],
-      data: encodeAbiParameters((v1Event as { inputs: readonly { indexed?: boolean }[] }).inputs.filter((input) => !input.indexed) as never, [0n, v1Shape, 0n] as never),
-      blockNumber: `0x${block.toString(16)}`,
-      logIndex: "0x0",
-    });
-    const endpoint = chain({ count: 1n, logs: [v1Created(vaultAt(1), 900)] });
-    expect(await findVaultsByOwner(endpoint.rpc, V1_MAINNET_FACTORY, OWNER)).toMatchObject({ vaults: [vaultAt(1)], expected: 1n, complete: true });
-    expect(endpoint.queries[0]!.filter.topics[0]).toBe(VAULT_EVENT_TOPICS.v1.VaultCreated);
-    // Asked with v2's topic, the same endpoint has nothing to give.
-    const asV2 = chain({ count: 1n, logs: [v1Created(vaultAt(1), 900)] });
-    expect(await findVaultsByOwner(asV2.rpc, V1_MAINNET_FACTORY, OWNER, { release: "v2", maxQueries: 3 })).toMatchObject({ vaults: [], complete: false });
-    expect(asV2.queries[0]!.filter.topics[0]).toBe(VAULT_EVENT_TOPICS.v2.VaultCreated);
-  });
-
-  it("lists two vaults created in one block newest first", async () => {
-    const endpoint = chain({ count: 2n, logs: [created(vaultAt(1), 990, { logIndex: 3 }), created(vaultAt(2), 990, { logIndex: 7 })] });
-    expect((await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER)).vaults).toEqual([vaultAt(2), vaultAt(1)]);
-  });
-
-  it("narrows its window each time the endpoint refuses one, and never widens again", async () => {
-    const endpoint = chain({ count: 2n, head: 10_000, maxSpan: 500, logs: [created(vaultAt(1), 8_700), created(vaultAt(2), 9_990)] });
-    const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER);
-    expect(found).toMatchObject({ vaults: [vaultAt(2), vaultAt(1)], complete: true, searchedFrom: 8_501n });
-    expect(endpoint.queries.map(({ from, to, refused }) => [to - from + 1, refused])).toEqual([
-      [10_001, true], // the first window, 100,000 blocks, clipped at block 0
-      [10_000, true],
-      [2_000, true],
-      [500, false],
-      [500, false],
-      [500, false],
-    ]);
-  });
-
-  it("starts from the caller's window, then narrows through the usual ones below it", async () => {
-    const endpoint = chain({ count: 1n, maxSpan: 100, logs: [created(vaultAt(1), 950)] });
-    await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { chunk: 700n });
-    expect(endpoint.queries.map(({ from, to }) => to - from + 1)).toEqual([700, 500, 100]);
-  });
-
-  it("keeps only the factory's own logs, for this owner, each once, from an endpoint that ignores the filter", async () => {
-    const forger: Address = "0x00000000000000000000000000000000000000f0";
-    const endpoint = chain({
-      count: 2n,
-      ignoresFilters: true,
-      logs: [
-        created(vaultAt(1), 800),
-        created(vaultAt(0xf1), 850, { emitter: forger }),
-        created(vaultAt(0xc1), 900, { owner: OTHER }),
-        created(vaultAt(2), 950),
-        created(vaultAt(2), 950, { logIndex: 1 }),
-      ],
-    });
-    const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER);
-    expect(found).toMatchObject({ vaults: [vaultAt(2), vaultAt(1)], expected: 2n, complete: true });
-  });
-
-  it("says how many it could not reach when its range runs out", async () => {
-    const logs = [created(vaultAt(1), 100), created(vaultAt(2), 400), created(vaultAt(3), 990)];
-    const endpoint = chain({ count: 3n, logs });
-    const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { maxRange: 700n, chunk: 300n });
-    expect(found).toEqual({ vaults: [vaultAt(3), vaultAt(2)], expected: 3n, complete: false, searchedFrom: 301n });
-    expect(Math.min(...endpoint.queries.map((q) => q.from))).toBe(301);
-  });
-
-  it("never reads below the oldest block it is given, nor below block 0", async () => {
-    const floored = chain({ count: 2n, logs: [created(vaultAt(1), 900), created(vaultAt(2), 990)] });
-    expect(await findVaultsByOwner(floored.rpc, MAINNET_FACTORY, OWNER, { oldestBlock: 950n, chunk: 30n })).toEqual({
-      vaults: [vaultAt(2)],
-      expected: 2n,
-      complete: false,
-      searchedFrom: 950n,
-    });
-    expect(floored.queries.map(({ from, to }) => [from, to])).toEqual([
-      [971, 1000],
-      [950, 970],
-    ]);
-
-    const young = chain({ count: 1n, head: 30 });
-    expect(await findVaultsByOwner(young.rpc, MAINNET_FACTORY, OWNER)).toEqual({ vaults: [], expected: 1n, complete: false, searchedFrom: 0n });
-    expect(young.queries.map(({ from, to }) => [from, to])).toEqual([[0, 30]]);
-  });
-
-  it("searches from the block it is given rather than the latest, and counts there: a later vault is not missing then", async () => {
-    const logs = [created(vaultAt(1), 400), created(vaultAt(2), 990)];
-    const endpoint = chain({ count: countIn(logs), logs });
-    const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { newestBlock: 500n, maxRange: 501n });
-    expect(found).toEqual({ vaults: [vaultAt(1)], expected: 1n, complete: true, searchedFrom: 0n });
-    expect(endpoint.methods).not.toContain("eth_blockNumber");
-    expect(endpoint.calls).toEqual(["latest", 500]);
-  });
-
-  it("stops after its most queries on an endpoint that answers ten blocks at a time, and says it is incomplete", async () => {
-    const endpoint = chain({ count: 1n, head: 100_000, maxSpan: 10, logs: [created(vaultAt(1), 50_000)] });
-    const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER);
-    expect(endpoint.queries).toHaveLength(OWNER_SEARCH_MAX_QUERIES);
-    // Five refusals on the way down to ten blocks, then ten blocks a query.
-    const answered = OWNER_SEARCH_MAX_QUERIES - 5;
-    expect(found).toEqual({ vaults: [], expected: 1n, complete: false, searchedFrom: BigInt(100_000 - 10 * answered + 1) });
-  });
-
-  it("reports an endpoint that answers no log query at all, with its words, rather than throwing", async () => {
-    const endpoint = chain({ count: 2n, refuse: () => "eth_getLogs is disabled" });
-    const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER);
-    expect(found).toEqual({ vaults: [], expected: 2n, complete: false, refusal: "eth_getLogs is disabled" });
-    // The first window and every narrower one, each refused once.
-    expect(endpoint.queries.map((q) => q.to - q.from + 1)).toEqual([1_001, 1_001, 1_001, 500, 100, 10]);
-  });
-
-  it("keeps what it found before an endpoint stopped answering", async () => {
-    const endpoint = chain({
-      count: 2n,
-      logs: [created(vaultAt(1), 100), created(vaultAt(2), 900)],
-      refuse: (from) => (from < 800 ? "missing trie node (pruned)" : null),
-    });
-    const found = await findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { chunk: 100n });
-    expect(found).toEqual({
-      vaults: [vaultAt(2)],
-      expected: 2n,
-      complete: false,
-      searchedFrom: 801n,
-      refusal: "missing trie node (pruned)",
-    });
-  });
-
-  it("throws when the factory's first count can't be read: nothing is known", async () => {
-    const rpc = async (method: string) => {
-      throw new Error(`${method}: connection refused`);
-    };
-    await expect(findVaultsByOwner(rpc, MAINNET_FACTORY, OWNER)).rejects.toThrow(/connection refused/);
-  });
-
-  it("refuses a search with no room to search in", async () => {
-    const endpoint = chain({ count: 1n });
-    await expect(findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { maxRange: 0n })).rejects.toThrow(RangeError);
-    await expect(findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { chunk: 0n })).rejects.toThrow(RangeError);
-    await expect(findVaultsByOwner(endpoint.rpc, MAINNET_FACTORY, OWNER, { maxQueries: 0 })).rejects.toThrow(RangeError);
-    expect(endpoint.methods).toEqual([]);
-  });
-});
 
 describe("checksumAddress", () => {
   it("gives the EIP-55 form of the SPX contract, which strict checks accept", () => {

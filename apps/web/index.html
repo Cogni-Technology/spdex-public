@@ -5,18 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>spDEX</title>
     <!-- What a shared link previews as. Text only: an og:image needs an absolute URL on a domain, which spDEX never names. -->
-    <meta name="description" content="spDEX: a community project for swapping and auto-buying SPX6900 on Ethereum. No servers, no tracking. Unaudited." />
+    <meta name="description" content="spDEX: a community project for auto-buying SPX6900 on Ethereum. No servers, no tracking. Unaudited." />
     <meta property="og:title" content="spDEX" />
-    <meta property="og:description" content="A community project for swapping and auto-buying SPX6900 on Ethereum. No servers, no tracking. Unaudited." />
+    <meta property="og:description" content="A community project for auto-buying SPX6900 on Ethereum. No servers, no tracking. Unaudited." />
     <!--
-      No unsafe-eval: untrusted modules run in QuickJS (WASM), which needs only
-      wasm-unsafe-eval. connect-src is intentionally open because the whole point
-      is that the user chooses their own RPC — pinning it to one host would make
-      bring-your-own-endpoint impossible.
+      connect-src is closed here and opened by the build to exactly the
+      services this copy names (vite.config.ts `connectOnly`; AGENTS.md rule 4).
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src *; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
     <!--

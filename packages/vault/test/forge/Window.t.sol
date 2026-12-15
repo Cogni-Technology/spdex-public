@@ -234,7 +234,7 @@ contract WindowTest is ForkTest {
 
     // ─── Who may be paid ─────────────────────────────────────────────────────────
 
-    /// The owner may always be paid, so Trigger now works inside the window, whoever sends it.
+    /// The owner may always be paid, so Buy now works inside the window, whoever sends it.
     /// A buy paid back to its owner pays nobody else and is not a window buy.
     function test_theOwnerMayBePaidInsideTheWindow() public {
         Plan memory p = defaultPlan();
@@ -247,7 +247,7 @@ contract WindowTest is ForkTest {
         assertEq(wethOf(stranger), 0, "and the stranger got nothing");
 
         vm.warp(p.startAt + p.interval);
-        buyAs(vault, owner, owner); // Trigger now, at the first second of slot 1's window
+        buyAs(vault, owner, owner); // Buy now, at the first second of slot 1's window
         assertEq(vault.buysDone(), 2, "two buys inside their windows");
         assertEq(vault.windowBuys(), 0, "neither of them a window buy");
     }
@@ -378,7 +378,7 @@ contract WindowTest is ForkTest {
     /// A registry that reverts, burns its whole stipend, answers nothing, answers a word short
     /// of `true` or answers 2 counts as "not eligible" (decision 14), and costs the buy at most
     /// its stipend: the caller keeps the rest of its gas. The owner is never asked about, so
-    /// Trigger now works while it fails, and after the window anyone may be paid without the
+    /// Buy now works while it fails, and after the window anyone may be paid without the
     /// registry being asked at all.
     function test_aRegistryThatFailsCountsAsNotEligible() public {
         MockRegistry broken = new MockRegistry(SPX);
